@@ -1,0 +1,658 @@
+"""
+bot.py — Main bot: scan DexScreener, filter, safety check, buy, monitor, sell
+"""
+import asyncio
+import logging
+import time
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Dict, Optional
+from enum import Enum
+
+import config
+from scanner import DexScreenerScanner, TokenData
+from boost_scanner import BoostScanner
+from trader import Trader
+from safety import SafetyChecker
+from notifier import Notifier
+
+# Setup logging
+logging.basicConfig(
+    level=getattr(logging, config.LOG_LEVEL, logging.INFO),
+    format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler(config.LOG_FILE),
+    ]
+)
+
+# Setup rekap logger
+rekap_handler = logging.FileHandler("rekap.log")
+rekap_handler.setLevel(logging.INFO)
+logging.getLogger("rekap").addHandler(rekap_handler)
+logging.getLogger("rekap").setLevel(logging.INFO)
+logging.getLogger("rekap").propagate = False
+
+logger = logging.getLogger(__name__)
+
+
+class ExitReason(Enum):
+    TIMER       = "Timer Habis"
+    STOP_LOSS   = "Stop Loss"
+    SELL_PRESSURE = "Sell Pressure"
+    TAKE_PROFIT   = "Take Profit"
+    TOKEN_DEAD  = "Token Mati"
+    MANUAL      = "Manual"
+
+
+@dataclass
+class TradeRecord:
+    token_address: str
+    token_name:    str
+    entry_price:   float
+    entry_sol:     float
+    entry_usd:     float
+    entry_time:    float
+    buy_tx:        str
+    slot:          int
+    status:        str       = "ACTIVE"
+    exit_price:    float     = 0.0
+    sell_tx:       str       = ""
+    exit_reason:   str       = ""
+    pnl_pct:       float     = 0.0
+    pnl_usd:       float     = 0.0
+    sol_before:     float     = 0.0
+    creator_address: str       = ""
+    is_boost:       bool      = False
+    duration_min:   int       = 5
+
+
+class SniperBot:
+    def __init__(self):
+        self.scanner  = DexScreenerScanner()
+        self.boost_scanner = BoostScanner()
+        self.trader   = Trader()
+        self.safety   = SafetyChecker()
+        self.notifier = Notifier()
+
+        self.active_trades: Dict[str, TradeRecord] = {}
+        self.boost_trades: Dict[str, TradeRecord] = {}
+        self.profited_tokens: Dict[str, float] = {}  # token_address: timestamp profit
+        self._sell_locks: Dict[str, bool] = {}  # addr: sedang_sell
+        self.pending_addrs: set = set()  # Token yang sedang diproses
+        self.paused = False
+
+        self._stats = {
+            "scanned":  0,
+            "filtered": 0,
+            "bought":   0,
+            "sold":     0,
+            "pnl_usd":  0.0,
+        }
+        self._start_time = time.time()
+        self._sol_before_trade = 0.0
+        self._stats_interval = 1800  # 30 menit
+        self._last_stats_send = time.time()
+
+        self._positions_file = "/home/ubuntu/sniper_v2/positions.json"
+        self._load_positions()
+
+    # ─── Positions Persistence ────────────────────────────────────────────
+
+    def _load_positions(self):
+        if os.path.exists(self._positions_file):
+            try:
+                with open(self._positions_file) as f:
+                    data = json.load(f)
+                for addr, d in data.items():
+                    rec = TradeRecord(**d)
+                    elapsed = time.time() - rec.entry_time
+                    # Hanya load kalau trade masih dalam durasi timer
+                    if elapsed < rec.duration_min * 60:
+                        self.active_trades[addr] = rec
+                        # Tambah ke seen_tokens scanner agar tidak double buy
+                        if hasattr(self.scanner, "_seen_tokens"):
+                            self.scanner._seen_tokens.add(addr)
+                        if hasattr(self.boost_scanner, "_seen_tokens"):
+                            self.boost_scanner._seen_tokens[addr] = time.time()
+                        logger.info(f"[Bot] Recovered: {rec.token_name} | elapsed={elapsed:.0f}s")
+                    else:
+                        logger.info(f"[Bot] Skip posisi lama: {rec.token_name} | elapsed={elapsed:.0f}s")
+                # Reset file dengan posisi yang valid saja
+                self._save_positions()
+            except Exception as e:
+                logger.warning(f"[Bot] Load positions error: {e}")
+
+    async def _check_expired_positions(self):
+        """Check dan exit posisi yang sudah expired saat load"""
+        expired = []
+        for addr, rec in list(self.active_trades.items()):
+            elapsed = time.time() - rec.entry_time
+            if elapsed >= rec.duration_min * 60:
+                expired.append((addr, rec))
+        for addr, rec in expired:
+            logger.info(f"[Bot] Force exit expired position: {rec.token_name}")
+            await self._exit_position(rec, rec.entry_price, 0.0, ExitReason.TIMER)
+
+    def _resume_positions(self):
+        """Resume monitoring untuk posisi aktif yang masih belum expired"""
+        for rec in list(self.active_trades.values()):
+            elapsed = time.time() - rec.entry_time
+            if elapsed < rec.duration_min * 60:
+                asyncio.create_task(self._monitor_position(rec))
+
+    def _save_positions(self):
+        try:
+            data = {addr: vars(rec) for addr, rec in self.active_trades.items()}
+            with open(self._positions_file, "w") as f:
+                json.dump(data, f, indent=2)
+        except Exception as e:
+            logger.error(f"[Bot] Save positions error: {e}")
+
+    def _remove_position(self, address: str):
+        self.active_trades.pop(address, None)
+        self.boost_trades.pop(address, None)
+        self._save_positions()
+
+    # ─── Stats & Commands ─────────────────────────────────────────────────
+
+    async def cmd_status(self):
+        uptime = (time.time() - self._start_time) / 60
+        mode   = "🧪 DRY RUN" if config.DRY_RUN else "🔴 LIVE"
+        text = (
+            f"📊 <b>Status Bot Sniper v2</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"⚙️ Mode: {mode}\n"
+            f"⏱️ Uptime: {uptime:.0f} menit\n"
+            f"🔍 Discan: {self.scanner._scan_count}\n"
+            f"✅ Lolos filter: {self._stats['scanned']}\n"
+            f"🛡️ Safety passed: {self._stats['filtered']}\n"
+            f"🟢 Buy: {self._stats['bought']}\n"
+            f"🔴 Sell: {self._stats['sold']}\n"
+            f"💰 PnL: ${self._stats['pnl_usd']:+.2f}\n"
+            f"🎯 Posisi aktif: {len(self.active_trades)}/{config.MAX_CONCURRENT}\n"
+            f"{'⏸️ PAUSED' if self.paused else '▶️ RUNNING'}"
+        )
+        await self.notifier.send(text)
+
+    async def cmd_trades(self):
+        if not self.active_trades:
+            await self.notifier.send("📭 Tidak ada posisi aktif")
+            return
+        sol_price = await self.trader.get_sol_price_usd()
+        text = "🗂️ <b>Trade Aktif</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        for addr, rec in self.active_trades.items():
+            elapsed = (time.time() - rec.entry_time) / 60
+            text += (
+                f"🪙 {rec.token_name} | Slot {rec.slot}\n"
+                f"   Entry: {rec.entry_sol:.4f} SOL (≈${rec.entry_usd:.2f})\n"
+                f"   Elapsed: {elapsed:.1f} menit\n"
+            )
+        await self.notifier.send(text)
+
+    async def cmd_balance(self):
+        balance = await self.trader.get_sol_balance()
+        sol_price = await self.trader.get_sol_price_usd()
+        usd = balance * sol_price
+        await self.notifier.send(
+            f"💰 <b>Saldo Wallet</b>\n"
+            f"SOL: {balance:.4f} SOL\n"
+            f"USD: ≈${usd:.2f}"
+        )
+
+    # ─── Token Processing ─────────────────────────────────────────────────
+
+    async def _on_token(self, token: TokenData):
+        """Callback dari scanner saat ada token yang lolos filter dasar"""
+        self._stats["scanned"] += 1
+
+        if self.paused:
+            return
+
+        if token.address in self.pending_addrs:
+            return
+        if token.address in self.active_trades:
+            return
+        if token.address in self._sell_locks:
+            return
+        if len(self.active_trades) >= config.MAX_CONCURRENT:
+            return
+
+        # Blacklist check
+        if token.address in config.BLACKLIST_ADDRS:
+            return
+        name_lower = token.name.lower()
+        for bl in config.BLACKLIST_NAMES:
+            if bl.lower() in name_lower:
+                return
+
+        self.pending_addrs.add(token.address)
+        try:
+            await self._process_token(token)
+        finally:
+            self.pending_addrs.discard(token.address)
+
+    async def _on_boost_token(self, token: TokenData):
+        """Callback untuk token dari boost scanner"""
+        original_duration = config.TRADE_DURATION_MIN
+        config.TRADE_DURATION_MIN = config.BOOST_TRADE_DURATION_MIN
+        token.is_boost = getattr(token, "is_boost", True)
+        token.use_boost_safety = True  # Flag pakai boost safety
+        await self._process_token(token)
+        config.TRADE_DURATION_MIN = original_duration
+
+    async def _process_token(self, token: TokenData):
+        """Pipeline: safety check → buy → monitor"""
+        logger.info(
+            f"[Bot] Processing: {token.name} | "
+            f"chg5m={token.price_chg_5m:+.1f}% | "
+            f"buys={token.txns_5m_buys} | "
+            f"age={token.age_sec:.0f}s"
+        )
+
+        # Safety check + candle pattern check (paralel, hanya saat LIVE)
+        if not config.DRY_RUN:
+            try:
+                is_boost_tok = getattr(token, "use_boost_safety", False)
+                safety_coro = (self.safety.run_boost(token.address) if is_boost_tok
+                               else self.safety.run(token.address))
+                candle_coro = self.trader.get_candles_from_helius(
+                    token.pair_address, token.address, window_sec=30, lookback_sec=300
+                )
+                safety, candles = await asyncio.gather(safety_coro, candle_coro)
+
+                if not safety.passed:
+                    logger.info(f"[Bot] {token.name} DITOLAK safety: {safety.reason}")
+                    return
+
+                if not candles:
+                    logger.info(f"[Bot] {token.name} DITOLAK - candle data tidak cukup (skip untuk keamanan)")
+                    return
+                pattern = await self.trader.analyze_candle_pattern(candles)
+                if not pattern["ok"]:
+                    logger.info(f"[Bot] {token.name} DITOLAK candle: {pattern['reason']}")
+                    return
+                logger.info(f"[Bot] {token.name} LULUS candle Helius ({len(candles)} candle)")
+            except Exception as e:
+                logger.warning(f"[Bot] Safety error {token.name}: {e}")
+                return
+
+        # Cek cooldown token yang sudah profit (24 jam)
+        import time
+        if not getattr(token, "is_boost", False):
+            profit_time = self.profited_tokens.get(token.address)
+            if profit_time and time.time() - profit_time < 86400:
+                remaining = int((86400 - (time.time() - profit_time)) / 3600)
+                logger.info(f"[Bot] {token.name} SKIP - cooldown {remaining}j setelah profit")
+                return
+        self._stats["filtered"] += 1
+
+        # Cek slot
+        is_boost = getattr(token, "is_boost", False)
+        max_slots = config.BOOST_MAX_CONCURRENT if is_boost else config.NORMAL_MAX_CONCURRENT
+        current = len(self.boost_trades) if is_boost else len(self.active_trades) - len(self.boost_trades)
+        if current >= max_slots:
+            slot_type = "boost" if is_boost else "normal"
+            logger.info(f"[Bot] {token.name} SKIP - slot {slot_type} penuh ({current}/{max_slots})")
+            return
+
+        slot = len(self.active_trades) + 1
+        sol_balance = await self.trader.get_sol_balance()
+        sol_price = await self.trader.get_sol_price_usd()
+        entry_sol = sol_balance * 0.7  # 70% modal per trade
+        max_entry_from_liquidity = (token.liquidity_usd * 0.01) / sol_price
+        entry_sol = min(entry_sol, max_entry_from_liquidity)
+        entry_usd = entry_sol * sol_price
+
+        # BUY via Jupiter
+        if config.DRY_RUN:
+            tx_hash  = f"DRY_BUY_{token.address[:8]}_{int(time.time())}"
+            buy_ok   = True
+            buy_price = token.price_usd
+        else:
+            # Pre-entry checks PARALEL (Helius + GeckoTerminal + Jupiter)
+            # Pre-entry checks PARALEL (GeckoTerminal + Jupiter)
+            # Pre-entry Jupiter price check
+            jupiter_price = await self.trader.get_token_price_usd_jupiter(token.address)
+            
+            # Jupiter price check
+            if isinstance(jupiter_price, Exception) or jupiter_price == 0.0:
+                logger.warning(f"[Bot] {token.name} SKIP - Jupiter unavailable")
+                return
+            if isinstance(jupiter_price, float) and jupiter_price > 0 and token.price_usd > 0:
+                price_diff_pct = abs(jupiter_price - token.price_usd) / token.price_usd * 100
+                if price_diff_pct > 5:
+                    logger.warning(f"[Bot] {token.name} SKIP - harga Jupiter vs DexScreener selisih {price_diff_pct:.1f}% (token sedang bergerak cepat)")
+                    return
+                logger.info(f"[Bot] {token.name} price check OK | Jupiter={jupiter_price:.8f} DexScreener={token.price_usd:.8f} diff={price_diff_pct:.1f}%")
+            self._sol_before_trade = await self.trader.get_sol_balance()
+            tx_hash, buy_ok = await self.trader.buy_token_jupiter(token.address, entry_sol)
+            if not buy_ok:
+                logger.warning(f"[Bot] Jupiter buy gagal untuk {token.name}, skip")
+                return
+            # Verifikasi TX buy on-chain
+            await asyncio.sleep(15)  # Helius butuh waktu index TX
+            sol_change = await self.trader.get_tx_sol_change(tx_hash)
+            if sol_change >= -0.001:  # Harus keluar minimal 0.001 SOL
+                logger.warning(f"[Bot] Buy TX tidak confirmed on-chain: {token.name} | TX: {tx_hash[:20]}")
+                return
+            logger.info(f"[Bot] Buy TX confirmed: {token.name} | sol_out={sol_change:.6f}")
+            buy_price = token.price_usd
+            logger.info(f"[Bot] Membuat TradeRecord untuk {token.name}")
+
+        if not buy_ok:
+            logger.error(f"[Bot] Buy gagal total: {token.name}")
+            return
+
+        self._stats["bought"] += 1
+        record = TradeRecord(
+            token_address = token.address,
+            token_name    = token.name,
+            entry_price   = buy_price,
+            entry_sol     = entry_sol,
+            entry_usd     = entry_usd,
+            entry_time    = time.time(),
+            buy_tx        = tx_hash or "",
+            sol_before    = self._sol_before_trade,
+            creator_address = getattr(safety, "creator_address", "") if not config.DRY_RUN and "safety" in locals() else "",
+            is_boost      = getattr(token, "is_boost", False),
+            duration_min  = config.TRADE_DURATION_MIN,
+            slot          = slot,
+        )
+        self.active_trades[token.address] = record
+        if getattr(token, "is_boost", False):
+            self.boost_trades[token.address] = record
+        self._save_positions()
+
+        await self.notifier.notify_buy(
+            token_name    = token.name,
+            token_address = token.address,
+            entry_price   = buy_price,
+            entry_sol     = entry_sol,
+            entry_usd     = entry_usd,
+            tx_hash       = tx_hash or "",
+            dry_run       = config.DRY_RUN,
+        )
+
+        # Monitor posisi
+        asyncio.create_task(self._monitor_position(record))
+
+    # ─── Position Monitor ─────────────────────────────────────────────────
+
+    async def _monitor_position(self, record: TradeRecord):
+        """Monitor posisi sampai timer habis atau exit condition terpenuhi"""
+        duration_sec  = record.duration_min * 60
+        token_balance = None
+        check_interval = 3  # Cek setiap 3 detik
+        await asyncio.sleep(30)  # Tunggu token account ter-index di RPC
+        entry_time    = record.entry_time
+        current_price = record.entry_price
+
+        while record.token_address in self.active_trades:
+            await asyncio.sleep(check_interval)
+
+            try:
+                elapsed = time.time() - entry_time
+
+                # Ambil harga terkini dari DexScreener
+                sell_ratio = 0
+                # Ambil balance token untuk Jupiter quote
+                try:
+                    token_balance = await self.trader.get_token_balance(record.token_address)
+                except:
+                    pass
+                # Cek harga via Jupiter (lebih akurat untuk TP)
+                # Skip kalau sedang dalam proses sell
+                if self._sell_locks.get(record.token_address):
+                    continue
+                if token_balance and token_balance > 0:
+                    sol_out = await self.trader.get_token_price_sol(record.token_address, token_balance)
+                    if sol_out > 0 and record.entry_sol > 0:
+                        jupiter_pnl = (sol_out - record.entry_sol) / record.entry_sol * 100
+                        if jupiter_pnl >= config.TAKE_PROFIT_PCT:
+                            await self._exit_position(record, current_price, jupiter_pnl, ExitReason.TAKE_PROFIT)
+                            return
+                try:
+                    async with __import__("aiohttp").ClientSession() as s:
+                        url = f"https://api.dexscreener.com/latest/dex/tokens/{record.token_address}"
+                        async with s.get(url, timeout=__import__("aiohttp").ClientTimeout(total=5)) as r:
+                            if r.status == 200:
+                                data = await r.json()
+                                pairs = data.get("pairs") or []
+                                sol_pairs = [p for p in pairs if p.get("chainId") == "solana"]
+                                if sol_pairs:
+                                    best = max(sol_pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
+                                    current_price = float(best.get("priceUsd") or current_price)
+                                    txns_5m = best.get("txns", {}).get("m5", {})
+                                    buys_5m  = int(txns_5m.get("buys") or 0)
+                                    sells_5m = int(txns_5m.get("sells") or 0)
+                                    total_txns = buys_5m + sells_5m
+                                    sell_ratio = sells_5m / total_txns if total_txns > 0 else 0
+                except Exception:
+                    pass
+
+                # Hitung PnL
+                pnl_pct = ((current_price - record.entry_price) / record.entry_price * 100
+                           if record.entry_price > 0 else 0)
+
+                # Stop Loss check
+                if pnl_pct <= config.STOP_LOSS_PCT:
+                    await self._exit_position(record, current_price, pnl_pct, ExitReason.STOP_LOSS)
+                    return
+
+                # Take Profit 10%
+                if pnl_pct >= config.TAKE_PROFIT_PCT:
+                    await self._exit_position(record, current_price, pnl_pct, ExitReason.TAKE_PROFIT)
+                    return
+                # Sell pressure check
+                try:
+                    if sell_ratio >= config.SELL_PRESSURE_RATIO:
+                        await self._exit_position(record, current_price, pnl_pct, ExitReason.SELL_PRESSURE)
+                        return
+                except Exception:
+                    pass
+
+                # Dynamic exit berdasarkan buy/sell ratio
+                if total_txns > 0:
+                    buy_ratio = buys_5m / total_txns
+                    threshold = 0.60 if record.is_boost else 0.50
+                    if buy_ratio < threshold:
+                        logger.warning(f"[Bot] {record.token_name} EXIT - buy ratio turun: {buy_ratio:.0%} < {threshold:.0%} (sell dominan)")
+                        await self._exit_position(record, current_price, pnl_pct, ExitReason.SELL_PRESSURE)
+                        return
+
+                # Timer check
+                if elapsed >= duration_sec:
+                    await self._exit_position(record, current_price, pnl_pct, ExitReason.TIMER)
+                    return
+            except Exception as e:
+                logger.error(f"[Bot] Monitor error for {record.token_name}: {e}")
+                # Force exit on error
+                await self._exit_position(record, current_price, 0, ExitReason.MANUAL)
+                return
+
+    async def _exit_position(
+        self,
+        record:       TradeRecord,
+        exit_price:   float,
+        pnl_pct:      float,
+        reason:       ExitReason,
+    ):
+        """Exit posisi: sell dan update stats"""
+        if record.token_address not in self.active_trades:
+            return
+
+        try:
+            logger.info(f"[Bot] Exit: {record.token_name} | {reason.value} | PnL:{pnl_pct:.2f}%")
+
+            if config.DRY_RUN:
+                tx_hash = f"DRY_SELL_{record.token_name}_{int(time.time())}"
+                sell_ok = True
+            else:
+                # Retry sell sampai berhasil
+                self._sell_locks[record.token_address] = True
+                tx_hash, sell_ok = None, False
+                attempt = 0
+                while not sell_ok:
+                    attempt += 1
+                    remaining = await self.trader.get_token_balance(record.token_address)
+                    if not remaining or remaining <= 0:
+                        if attempt > 1:
+                            logger.info(f"[Bot] Balance {record.token_name} sudah 0 setelah sell, selesai")
+                            # tx_hash tetap dari sell terakhir
+                            sell_ok = True
+                            break
+                        else:
+                            logger.warning(f"[Bot] Balance {record.token_name} = 0 sebelum sell, retry...")
+                            await asyncio.sleep(3)
+                            continue
+                    logger.info(f"[Bot] Sell attempt {attempt}: {record.token_name} | balance={remaining}")
+                    tx_hash, sell_ok = await self.trader.sell_token_helius(record.token_address)
+                    if sell_ok:
+                        # Verifikasi balance = 0
+                        _verified = False
+                        for _c in range(8):
+                            await asyncio.sleep(5)
+                            _bal = await self.trader.get_token_balance(record.token_address)
+                            if isinstance(_bal, int) and _bal == 0:
+                                _verified = True
+                                break
+                        if _verified:
+                            logger.info(f"[Bot] Sell berhasil attempt {attempt}: {record.token_name}")
+                            break
+                        else:
+                            logger.warning(f"[Bot] Sell TX reverted, balance masih ada")
+                            sell_ok = False
+                            tx_hash = None
+                    wait = min(30 * attempt, 300)
+                    logger.warning(f"[Bot] Sell gagal attempt {attempt}, retry dalam {wait}s...")
+                    await self.notifier.send(f"Sell gagal attempt {attempt}: {record.token_name}\nRetry dalam {wait} detik...")
+                    await asyncio.sleep(wait)
+
+            # Hitung PnL dari on-chain TX (akurat)
+            if tx_hash and tx_hash not in ("SELL_FAILED_RETRY",) and not config.DRY_RUN:
+                await asyncio.sleep(15)  # Tunggu Helius index TX
+                sol_change = await self.trader.get_tx_sol_change(tx_hash)
+                if sol_change > 0.0:
+                    pnl_pct = ((sol_change - record.entry_sol) / record.entry_sol) * 100
+                    logger.info(f"[Bot] Real PnL {record.token_name}: {pnl_pct:.2f}% (sol_change={sol_change:+.6f})")
+                    if pnl_pct > 0 and not record.is_boost:
+                        import time
+                        self.profited_tokens[record.token_address] = time.time()
+                        logger.info(f"[Bot] {record.token_name} masuk cooldown 24 jam")
+            pnl_usd = record.entry_usd * (pnl_pct / 100)
+
+            # Update stats
+            self._stats["sold"]    += 1
+            self._stats["pnl_usd"] += pnl_usd
+
+            # Blacklist semua token yang loss (pnl < 0)
+            if pnl_pct < 0 and record.token_address not in config.BLACKLIST_ADDRS:
+                config.BLACKLIST_ADDRS.append(record.token_address)
+                logger.info(f"[Bot] Blacklist address: {record.token_name} (loss {pnl_pct:.1f}%)")
+                self._save_blacklist(record)
+
+            await self.notifier.notify_sell(
+                token_name    = record.token_name,
+                token_address = record.token_address,
+                pnl_pct       = pnl_pct,
+                pnl_usd       = pnl_usd,
+                reason        = reason.value,
+                tx_hash       = tx_hash or "",
+                dry_run       = config.DRY_RUN,
+            )
+        except Exception as e:
+            logger.error(f"[Bot] Exit error for {record.token_name}: {e}")
+        finally:
+            # Pastikan posisi dihapus
+            self._remove_position(record.token_address)
+        self._sell_locks.pop(record.token_address, None)
+
+    def _save_blacklist(self, record: TradeRecord):
+        """Simpan blacklist ke file"""
+        try:
+            bl_file = config.BLACKLIST_FILE
+            existing = {"names": [], "addresses": []}
+            if os.path.exists(bl_file):
+                with open(bl_file) as f:
+                    existing = json.load(f)
+            if record.token_name not in existing["names"]:
+                existing["names"].append(record.token_name)
+            if record.token_address not in existing["addresses"]:
+                existing["addresses"].append(record.token_address)
+            with open(bl_file, "w") as f:
+                json.dump(existing, f, indent=2)
+        except Exception as e:
+            logger.error(f"[Bot] Save blacklist error: {e}")
+
+    # ─── Stats Loop ───────────────────────────────────────────────────────
+
+    async def _stats_loop(self):
+        """Save stats ke file untuk dashboard"""
+        import json as _json
+        while True:
+            try:
+                stats = {
+                    "scanned": self.scanner._scan_count,
+                    "filtered": self._stats.get("scanned", 0),
+                    "safety_passed": self._stats.get("filtered", 0),
+                    "buys": self._stats.get("bought", 0),
+                    "sells": self._stats.get("sold", 0),
+                    "pnl_usd": self._stats.get("pnl_usd", 0),
+                    "active": len(getattr(self, "_positions", {})),
+                    "helius_total": len(config.HELIUS_API_KEYS),
+                    "helius_active": len(getattr(self.trader, "active_keys", [])),
+                    "uptime": int((time.time() - self._start_time) / 60),
+                }
+                with open("/home/ubuntu/sniper_v2/stats.json", "w") as f:
+                    _json.dump(stats, f)
+            except Exception as e:
+                logger.error(f"[Stats] Error: {e}")
+            await asyncio.sleep(15)
+    # ─── Main ─────────────────────────────────────────────────────────────
+
+    async def run(self):
+        mode = "🧪 DRY RUN" if config.DRY_RUN else "🔴 LIVE"
+        logger.info(f"[Bot] Sniper v2 started! Mode: {mode}")
+        logger.info(f"[Bot] Wallet: {self.trader.wallet_pubkey}")
+
+        await self.notifier.send(
+            f"🚀 <b>Sniper Bot v2 Started!</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"⚙️ Mode: {mode}\n"
+            f"💰 Fixed size: {config.FIXED_ENTRY_SOL} SOL\n"
+            f"🎯 Max concurrent: {config.MAX_CONCURRENT}\n"
+            f"⏱️ Timer: {config.TRADE_DURATION_MIN} menit\n"
+            f"📡 Scanner: DexScreener"
+        )
+
+        # Check expired positions after load
+        await self._check_expired_positions()
+        self._resume_positions()
+
+        # Register callback scanner
+        self.scanner.on_token(self._on_token)
+        self.boost_scanner.on_token(self._on_boost_token)
+
+        # Jalankan semua tasks bersamaan
+        await asyncio.gather(
+            self.scanner.start(),
+            self.boost_scanner.start(),
+            self.notifier.worker(),
+            self.notifier.listen_commands(self),
+            self._stats_loop(),
+        )
+
+
+if __name__ == "__main__":
+    async def startup():
+        logger.info("[Bot] Checking Helius keys at startup...")
+        from check_helius import main as check_main
+        active_keys = await check_main()
+        bot = SniperBot()
+        bot.trader.update_active_keys(active_keys)
+        await bot.run()
+    
+    asyncio.run(startup())

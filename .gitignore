@@ -1,0 +1,23 @@
+# Sensitif - JANGAN PERNAH commit
+config.py
+
+# Data runtime (berubah terus, tidak perlu di-track)
+blacklist.json
+boost_traded.json
+calendar.json
+positions.json
+stats.json
+
+# Log (besar, tidak perlu di git)
+*.log
+
+# Backup manual (git sudah jadi version control)
+*.bak_*
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Lainnya
+*.jpg
+*.png
