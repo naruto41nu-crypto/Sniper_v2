@@ -467,22 +467,9 @@ class SniperBot:
                 if pnl_pct >= config.TAKE_PROFIT_PCT:
                     await self._exit_position(record, current_price, pnl_pct, ExitReason.TAKE_PROFIT)
                     return
-                # Sell pressure check
-                try:
-                    if sell_ratio >= config.SELL_PRESSURE_RATIO:
-                        await self._exit_position(record, current_price, pnl_pct, ExitReason.SELL_PRESSURE)
-                        return
-                except Exception:
-                    pass
-
-                # Dynamic exit berdasarkan buy/sell ratio
-                if total_txns > 0:
-                    buy_ratio = buys_5m / total_txns
-                    threshold = 0.60 if record.is_boost else 0.50
-                    if buy_ratio < threshold:
-                        logger.warning(f"[Bot] {record.token_name} EXIT - buy ratio turun: {buy_ratio:.0%} < {threshold:.0%} (sell dominan)")
-                        await self._exit_position(record, current_price, pnl_pct, ExitReason.SELL_PRESSURE)
-                        return
+                # Sell pressure check DISABLED
+                # (microcap volatile = sering false trigger)
+                # Digantikan oleh creator sell detection (real-time)
 
                 # Creator/insider sell detection
                 if record.creator_address and elapsed > 30:
@@ -532,10 +519,8 @@ class SniperBot:
                     except Exception:
                         pass  # Fail-safe: gagal deteksi → lanjut monitor normal
 
-                # Timer check
-                if elapsed >= duration_sec:
-                    await self._exit_position(record, current_price, pnl_pct, ExitReason.TIMER)
-                    return
+                # Timer DISABLED
+                # (andalkan TP + creator sell detection)
             except Exception as e:
                 logger.error(f"[Bot] Monitor error for {record.token_name}: {e}")
                 # Force exit on error
