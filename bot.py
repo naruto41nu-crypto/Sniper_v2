@@ -280,13 +280,13 @@ class SniperBot:
                 return
 
         # Cek cooldown token yang sudah profit (24 jam)
+        # Berlaku untuk SEMUA pipeline (normal & boost)
         import time
-        if not getattr(token, "is_boost", False):
-            profit_time = self.profited_tokens.get(token.address)
-            if profit_time and time.time() - profit_time < 86400:
-                remaining = int((86400 - (time.time() - profit_time)) / 3600)
-                logger.info(f"[Bot] {token.name} SKIP - cooldown {remaining}j setelah profit")
-                return
+        profit_time = self.profited_tokens.get(token.address)
+        if profit_time and time.time() - profit_time < 86400:
+            remaining = int((86400 - (time.time() - profit_time)) / 3600)
+            logger.info(f"[Bot] {token.name} SKIP - cooldown {remaining}j setelah profit (boost={getattr(token, 'is_boost', False)})")
+            return
         self._stats["filtered"] += 1
 
         # Cek slot
