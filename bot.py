@@ -322,7 +322,7 @@ class SniperBot:
         slot = len(self.active_trades) + 1
         sol_balance = await self.trader.get_sol_balance()
         sol_price = await self.trader.get_sol_price_usd()
-        entry_sol = sol_balance * 0.7  # 70% modal per trade
+        entry_sol = sol_balance * 0.5  # 50% modal per trade
         max_entry_from_liquidity = (token.liquidity_usd * 0.01) / sol_price
         entry_sol = min(entry_sol, max_entry_from_liquidity)
         entry_usd = entry_sol * sol_price
