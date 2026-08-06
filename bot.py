@@ -484,6 +484,54 @@ class SniperBot:
                         await self._exit_position(record, current_price, pnl_pct, ExitReason.SELL_PRESSURE)
                         return
 
+                # Creator/insider sell detection
+                if record.creator_address and elapsed > 30:
+                    try:
+                        from config import HELIUS_API_KEYS
+                        key = HELIUS_API_KEYS[int(elapsed) % len(HELIUS_API_KEYS)]
+                        url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+                        payload = {
+                            "jsonrpc": "2.0", "id": 1,
+                            "method": "getSignaturesForAddress",
+                            "params": [record.creator_address, {"limit": 5}]
+                        }
+                        import aiohttp as _aio
+                        async with _aio.ClientSession() as _s:
+                            async with _s.post(url, json=payload,
+                                               timeout=_aio.ClientTimeout(total=3)) as _r:
+                                _data = await _r.json()
+                                sigs = _data.get("result", [])
+                                if sigs:
+                                    # Cek transaksi creator dalam 60 detik terakhir
+                                    recent = [tx for tx in sigs
+                                              if time.time() - tx.get("blockTime", 0) < 60]
+                                    if recent:
+                                        # Fetch detail untuk cek apakah SELL token kita
+                                        enhanced_url = f"https://api-mainnet.helius-rpc.com/v0/transactions?api-key={key}"
+                                        recent_sigs = [tx["signature"] for tx in recent]
+                                        async with _s.post(enhanced_url,
+                                                           json={"transactions": recent_sigs},
+                                                           timeout=_aio.ClientTimeout(total=4)) as _r2:
+                                            txs = await _r2.json()
+                                            for tx in (txs or []):
+                                                tt = tx.get("tokenTransfers", [])
+                                                for t in tt:
+                                                    # Creator jual token kita (token keluar dari creator ke pool)
+                                                    if (t.get("mint") == record.token_address and
+                                                        t.get("fromUserAccount") == record.creator_address):
+                                                        sell_amt = t.get("tokenAmount", 0)
+                                                        logger.warning(
+                                                            f"[Bot] 🚨 {record.token_name} CREATOR SELL DETECTED! "
+                                                            f"Amount: {sell_amt:,.0f} → EXIT segera"
+                                                        )
+                                                        await self._exit_position(
+                                                            record, current_price, pnl_pct,
+                                                            ExitReason.SELL_PRESSURE
+                                                        )
+                                                        return
+                    except Exception:
+                        pass  # Fail-safe: gagal deteksi → lanjut monitor normal
+
                 # Timer check
                 if elapsed >= duration_sec:
                     await self._exit_position(record, current_price, pnl_pct, ExitReason.TIMER)
