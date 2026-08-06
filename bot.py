@@ -275,6 +275,27 @@ class SniperBot:
                     logger.info(f"[Bot] {token.name} DITOLAK candle: {pattern['reason']}")
                     return
                 logger.info(f"[Bot] {token.name} LULUS candle Helius ({len(candles)} candle)")
+
+                # Filter tambahan: dev wallet age check
+                if safety.creator_address:
+                    dev_check = await self.safety.check_dev_wallet_age(
+                        safety.creator_address, min_age_hours=1.0
+                    )
+                    if not dev_check["ok"]:
+                        logger.info(f"[Bot] {token.name} DITOLAK dev wallet: {dev_check['reason']}")
+                        return
+                    logger.info(f"[Bot] {token.name} Dev wallet OK: {dev_check['reason']}")
+
+                # Filter tambahan: price spike check (dari candle data)
+                if len(candles) >= 2:
+                    last  = candles[-1]
+                    prev  = candles[-2]
+                    if prev["v"] > 0 and last["o"] > 0:
+                        price_chg = abs(last["c"] - last["o"]) / last["o"] * 100
+                        if price_chg > 20:
+                            logger.info(f"[Bot] {token.name} DITOLAK price spike: {price_chg:.1f}% dalam 1 candle (>20%)")
+                            return
+
             except Exception as e:
                 logger.warning(f"[Bot] Safety error {token.name}: {e}")
                 return

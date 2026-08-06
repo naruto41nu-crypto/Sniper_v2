@@ -38,6 +38,42 @@ class SafetyChecker:
         self.max_top10      = config.MAX_TOP_HOLDER_PCT
         self.timeout        = config.SAFETY_TIMEOUT_SEC
 
+    async def check_dev_wallet_age(self, creator_address: str, min_age_hours: float = 1.0) -> dict:
+        """
+        Cek umur wallet creator via Helius.
+        Return: {ok: bool, age_hours: float, reason: str}
+        Fail-safe: kalau gagal fetch → ok=True (boleh entry)
+        """
+        if not creator_address:
+            return {"ok": True, "age_hours": 0, "reason": "creator_address kosong, skip check"}
+        try:
+            from config import HELIUS_API_KEYS
+            import time as _t
+            key = self._get_helius_key() if hasattr(self, '_get_helius_key') else HELIUS_API_KEYS[0]
+            url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+            payload = {
+                "jsonrpc": "2.0", "id": 1,
+                "method": "getSignaturesForAddress",
+                "params": [creator_address, {"limit": 1000}]
+            }
+            async with aiohttp.ClientSession() as s:
+                async with s.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=5)) as r:
+                    data = await r.json()
+                    sigs = data.get("result", [])
+                    if not sigs:
+                        return {"ok": True, "age_hours": 999, "reason": "tidak ada tx, wallet kosong - lolos"}
+                    oldest_ts = sigs[-1].get("blockTime", 0)
+                    age_hours = (_t.time() - oldest_ts) / 3600
+                    ok = age_hours >= min_age_hours
+                    return {
+                        "ok"       : ok,
+                        "age_hours": round(age_hours, 1),
+                        "tx_count" : len(sigs),
+                        "reason"   : f"Wallet creator {age_hours:.1f}j ({'OK' if ok else 'FRESH < ' + str(min_age_hours) + 'j'})"
+                    }
+        except Exception as e:
+            return {"ok": True, "age_hours": 0, "reason": f"gagal cek dev wallet: {e} - lolos"}
+
     async def _fetch_goplus(self, session: aiohttp.ClientSession, token_address: str) -> Optional[dict]:
         """Fetch safety data dari GoPlus sebagai fallback"""
         try:
