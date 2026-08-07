@@ -592,10 +592,10 @@ class SniperBot:
                 if sol_change > 0.0:
                     pnl_pct = ((sol_change - record.entry_sol) / record.entry_sol) * 100
                     logger.info(f"[Bot] Real PnL {record.token_name}: {pnl_pct:.2f}% (sol_change={sol_change:+.6f})")
-                    if pnl_pct > 0 and not record.is_boost:
+                    if pnl_pct > 0:
                         import time
                         self.profited_tokens[record.token_address] = time.time()
-                        logger.info(f"[Bot] {record.token_name} masuk cooldown 24 jam")
+                        logger.info(f"[Bot] {record.token_name} masuk cooldown 24 jam (boost={record.is_boost})")
             pnl_usd = record.entry_usd * (pnl_pct / 100)
 
             # Update stats
