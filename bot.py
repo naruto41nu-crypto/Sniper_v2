@@ -359,7 +359,7 @@ class SniperBot:
             if sol_change >= -0.001:  # Harus keluar minimal 0.001 SOL
                 logger.warning(f"[Bot] Buy TX tidak confirmed on-chain: {token.name} | TX: {tx_hash[:20]}")
                 return
-            logger.info(f"[Bot] Buy TX confirmed: {token.name} | sol_out={sol_change:.6f}")
+            logger.info(f"[Bot] Buy TX confirmed: {token.name} | sol_out={sol_change:.6f} | mint={token.address} | pair={token.pair_address}")
             buy_price = token.price_usd
             logger.info(f"[Bot] Membuat TradeRecord untuk {token.name}")
 
