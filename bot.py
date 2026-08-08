@@ -424,17 +424,12 @@ class SniperBot:
                     token_balance = await self.trader.get_token_balance(record.token_address)
                 except:
                     pass
-                # Cek harga via Jupiter (lebih akurat untuk TP)
-                # Skip kalau sedang dalam proses sell
+                # Jupiter TP check DISABLED
+                # TP via DexScreener price lebih akurat
+                # (entry_price & current_price keduanya DexScreener,
+#                 tidak ada double distortion dari Jupiter routing)
                 if self._sell_locks.get(record.token_address):
                     continue
-                if token_balance and token_balance > 0:
-                    sol_out = await self.trader.get_token_price_sol(record.token_address, token_balance)
-                    if sol_out > 0 and record.entry_sol > 0:
-                        jupiter_pnl = (sol_out - record.entry_sol) / record.entry_sol * 100
-                        if jupiter_pnl >= config.TAKE_PROFIT_PCT:
-                            await self._exit_position(record, current_price, jupiter_pnl, ExitReason.TAKE_PROFIT)
-                            return
                 try:
                     async with __import__("aiohttp").ClientSession() as s:
                         url = f"https://api.dexscreener.com/latest/dex/tokens/{record.token_address}"
