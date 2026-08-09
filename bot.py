@@ -521,9 +521,12 @@ class SniperBot:
                                                                timeout=_aio.ClientTimeout(total=4)) as _r2:
                                                 txs = await _r2.json()
                                                 for tx in (txs or []):
+                                                    tx_type = tx.get("type", "")
+                                                    tx_source = tx.get("source", "")
                                                     tt = tx.get("tokenTransfers", [])
+
+                                                    # 1. Cek direct sell (token keluar dari creator ke pool)
                                                     for t in tt:
-                                                        # Creator jual token kita (token keluar dari creator ke pool)
                                                         if (t.get("mint") == record.token_address and
                                                             t.get("fromUserAccount") == record.creator_address):
                                                             sell_amt = t.get("tokenAmount", 0)
@@ -536,6 +539,37 @@ class SniperBot:
                                                                 ExitReason.SELL_PRESSURE
                                                             )
                                                             return
+
+                                                    # 2. Cek TRANSFER token ke wallet lain (obfuscation sebelum dump)
+                                                    if tx_type == "TRANSFER":
+                                                        for t in tt:
+                                                            if (t.get("mint") == record.token_address and
+                                                                t.get("fromUserAccount") == record.creator_address and
+                                                                t.get("tokenAmount", 0) > 0):
+                                                                logger.warning(
+                                                                    f"[Bot] 🚨 {record.token_name} CREATOR TRANSFER DETECTED! "
+                                                                    f"Amount: {t.get('tokenAmount',0):,.0f} → EXIT segera"
+                                                                )
+                                                                await self._exit_position(
+                                                                    record, current_price, pnl_pct,
+                                                                    ExitReason.SELL_PRESSURE
+                                                                )
+                                                                return
+
+                                                    # 3. Cek CLOSE_ACCOUNT dari creator (tanda creator sudah keluar)
+                                                    if tx_type == "CLOSE_ACCOUNT":
+                                                        native = tx.get("nativeTransfers", [])
+                                                        for n in native:
+                                                            if n.get("fromUserAccount") == record.creator_address:
+                                                                logger.warning(
+                                                                    f"[Bot] 🚨 {record.token_name} CREATOR CLOSE_ACCOUNT DETECTED! "
+                                                                    f"→ EXIT segera"
+                                                                )
+                                                                await self._exit_position(
+                                                                    record, current_price, pnl_pct,
+                                                                    ExitReason.SELL_PRESSURE
+                                                                )
+                                                                return
                         except Exception:
                             pass  # Fail-safe: gagal deteksi → lanjut monitor normal
 
