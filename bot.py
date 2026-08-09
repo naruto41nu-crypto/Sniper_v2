@@ -425,12 +425,17 @@ class SniperBot:
             except Exception:
                 pass
 
-        ws_task = asyncio.create_task(
-            self.trader.stream_price_helius(
-                record.pair_address, record.token_address,
-                on_price_update, ws_stop
-            )
-        )
+        async def _ws_stream_with_log():
+            try:
+                await self.trader.stream_price_helius(
+                    record.pair_address, record.token_address,
+                    on_price_update, ws_stop
+                )
+            except Exception as e:
+                logger.error(f"[WS] Stream error untuk {record.token_name}: {e}")
+
+        ws_task = asyncio.create_task(_ws_stream_with_log())
+        logger.info(f"[WS] Price stream aktif untuk {record.token_name} | pair={record.pair_address[:8]}...")
 
         try:
             while record.token_address in self.active_trades:
