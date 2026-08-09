@@ -65,6 +65,7 @@ class TradeRecord:
     pnl_usd:       float     = 0.0
     sol_before:     float     = 0.0
     creator_address: str       = ""
+    pair_address:   str       = ""
     is_boost:       bool      = False
     duration_min:   int       = 5
 
@@ -378,6 +379,7 @@ class SniperBot:
             buy_tx        = tx_hash or "",
             sol_before    = self._sol_before_trade,
             creator_address = getattr(safety, "creator_address", "") if not config.DRY_RUN and "safety" in locals() else "",
+            pair_address    = token.pair_address,
             is_boost      = getattr(token, "is_boost", False),
             duration_min  = config.TRADE_DURATION_MIN,
             slot          = slot,
