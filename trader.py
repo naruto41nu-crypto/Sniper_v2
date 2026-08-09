@@ -233,6 +233,96 @@ class Trader:
             return False, 0.0
 
 
+    async def stream_price_helius(self, pair_address: str, mint_address: str,
+                                   price_callback, stop_event: asyncio.Event):
+        """
+        Stream harga real-time via Helius WebSocket logsSubscribe.
+        Setiap ada transaksi swap baru di pair → fetch price → callback.
+        
+        Args:
+            pair_address  : pool/pair address untuk subscribe
+            mint_address  : mint token untuk parse price
+            price_callback: async function(price: float) dipanggil setiap update
+            stop_event    : asyncio.Event, set untuk stop stream
+        """
+        import websockets
+        SOL_MINT = "So11111111111111111111111111111111111111112"
+        WHITELIST = ("PUMP_AMM", "RAYDIUM", "PUMP_FUN", "JUPITER", "OKX_DEX_ROUTER")
+        
+        while not stop_event.is_set():
+            key = self._next_helius_key()
+            ws_url = f"wss://mainnet.helius-rpc.com/?api-key={key}"
+            enhanced_url = f"https://api-mainnet.helius-rpc.com/v0/transactions?api-key={key}"
+            
+            try:
+                async with websockets.connect(
+                    ws_url,
+                    ping_interval=20,
+                    ping_timeout=10,
+                    close_timeout=5
+                ) as ws:
+                    # Subscribe ke logs yang mention pair address
+                    await ws.send(json.dumps({
+                        "jsonrpc": "2.0", "id": 1,
+                        "method": "logsSubscribe",
+                        "params": [
+                            {"mentions": [pair_address]},
+                            {"commitment": "confirmed"}
+                        ]
+                    }))
+                    resp = json.loads(await asyncio.wait_for(ws.recv(), timeout=5))
+                    if "error" in resp:
+                        logger.warning(f"[WS] logsSubscribe error: {resp['error']}")
+                        await asyncio.sleep(2)
+                        continue
+                    
+                    logger.info(f"[WS] Price stream aktif untuk {pair_address[:8]}... sub={resp.get('result')}")
+                    
+                    async with aiohttp.ClientSession() as s:
+                        while not stop_event.is_set():
+                            try:
+                                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+                                if "params" not in msg:
+                                    continue
+                                sig = msg["params"]["result"]["value"]["signature"]
+                                
+                                # Fetch enhanced tx untuk dapat price
+                                async with s.post(enhanced_url,
+                                                  json={"transactions": [sig]},
+                                                  timeout=aiohttp.ClientTimeout(total=4)) as r:
+                                    txs = await r.json()
+                                    if not isinstance(txs, list) or not txs:
+                                        continue
+                                    tx = txs[0]
+                                    if tx.get("type") != "SWAP":
+                                        continue
+                                    if tx.get("source") not in WHITELIST:
+                                        continue
+                                    tt = tx.get("tokenTransfers", [])
+                                    sol_t = [t for t in tt if t.get("mint") == SOL_MINT]
+                                    tok_t = [t for t in tt if t.get("mint") == mint_address]
+                                    if not sol_t or not tok_t:
+                                        continue
+                                    sol_main = max(sol_t, key=lambda x: x.get("tokenAmount", 0))
+                                    tok_main = max(tok_t, key=lambda x: x.get("tokenAmount", 0))
+                                    sol_amt = sol_main.get("tokenAmount", 0)
+                                    tok_amt = tok_main.get("tokenAmount", 0)
+                                    if sol_amt > 0 and tok_amt > 0:
+                                        price_sol = sol_amt / tok_amt
+                                        await price_callback(price_sol)
+                            
+                            except asyncio.TimeoutError:
+                                # Tidak ada transaksi baru, normal
+                                continue
+                            except Exception as e:
+                                logger.warning(f"[WS] Stream error: {e}")
+                                break
+            
+            except Exception as e:
+                if not stop_event.is_set():
+                    logger.warning(f"[WS] WebSocket error, reconnect dalam 3s: {e}")
+                    await asyncio.sleep(3)
+
     async def get_candles_from_helius(self, pair_address: str, mint_address: str,
                                         window_sec: int = 30, lookback_sec: int = 300) -> list:
         """

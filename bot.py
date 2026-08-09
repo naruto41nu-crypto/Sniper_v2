@@ -411,116 +411,144 @@ class SniperBot:
         entry_time    = record.entry_time
         current_price = record.entry_price
 
-        while record.token_address in self.active_trades:
-            await asyncio.sleep(check_interval)
+        # WebSocket real-time price stream (~300ms latency)
+        ws_stop = asyncio.Event()
+        ws_price = {"value": current_price}
 
+        async def on_price_update(price_sol: float):
             try:
-                elapsed = time.time() - entry_time
+                sol_usd = await self.trader.get_sol_price_usd()
+                if sol_usd > 0:
+                    ws_price["value"] = price_sol * sol_usd
+            except Exception:
+                pass
 
-                # Ambil harga terkini dari DexScreener
-                sell_ratio = 0
-                # Ambil balance token untuk Jupiter quote
+        ws_task = asyncio.create_task(
+            self.trader.stream_price_helius(
+                record.pair_address, record.token_address,
+                on_price_update, ws_stop
+            )
+        )
+
+        try:
+            while record.token_address in self.active_trades:
+                await asyncio.sleep(check_interval)
+                # Update current_price dari WebSocket
+                if ws_price["value"] != record.entry_price:
+                    current_price = ws_price["value"]
+
                 try:
-                    token_balance = await self.trader.get_token_balance(record.token_address)
-                except:
-                    pass
-                # Jupiter TP check DISABLED
-                # TP via DexScreener price lebih akurat
-                # (entry_price & current_price keduanya DexScreener,
-#                 tidak ada double distortion dari Jupiter routing)
-                if self._sell_locks.get(record.token_address):
-                    continue
-                try:
-                    async with __import__("aiohttp").ClientSession() as s:
-                        url = f"https://api.dexscreener.com/latest/dex/tokens/{record.token_address}"
-                        async with s.get(url, timeout=__import__("aiohttp").ClientTimeout(total=5)) as r:
-                            if r.status == 200:
-                                data = await r.json()
-                                pairs = data.get("pairs") or []
-                                sol_pairs = [p for p in pairs if p.get("chainId") == "solana"]
-                                if sol_pairs:
-                                    best = max(sol_pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
-                                    current_price = float(best.get("priceUsd") or current_price)
-                                    txns_5m = best.get("txns", {}).get("m5", {})
-                                    buys_5m  = int(txns_5m.get("buys") or 0)
-                                    sells_5m = int(txns_5m.get("sells") or 0)
-                                    total_txns = buys_5m + sells_5m
-                                    sell_ratio = sells_5m / total_txns if total_txns > 0 else 0
-                except Exception:
-                    pass
+                    elapsed = time.time() - entry_time
 
-                # Hitung PnL
-                pnl_pct = ((current_price - record.entry_price) / record.entry_price * 100
-                           if record.entry_price > 0 else 0)
-
-                # Stop Loss check
-                if pnl_pct <= config.STOP_LOSS_PCT:
-                    await self._exit_position(record, current_price, pnl_pct, ExitReason.STOP_LOSS)
-                    return
-
-                # Take Profit 10%
-                if pnl_pct >= config.TAKE_PROFIT_PCT:
-                    await self._exit_position(record, current_price, pnl_pct, ExitReason.TAKE_PROFIT)
-                    return
-                # Sell pressure check DISABLED
-                # (microcap volatile = sering false trigger)
-                # Digantikan oleh creator sell detection (real-time)
-
-                # Creator/insider sell detection
-                if record.creator_address and elapsed > 30:
+                    # Ambil harga terkini dari DexScreener
+                    sell_ratio = 0
+                    # Ambil balance token untuk Jupiter quote
                     try:
-                        from config import HELIUS_API_KEYS
-                        key = HELIUS_API_KEYS[int(elapsed) % len(HELIUS_API_KEYS)]
-                        url = f"https://mainnet.helius-rpc.com/?api-key={key}"
-                        payload = {
-                            "jsonrpc": "2.0", "id": 1,
-                            "method": "getSignaturesForAddress",
-                            "params": [record.creator_address, {"limit": 5}]
-                        }
-                        import aiohttp as _aio
-                        async with _aio.ClientSession() as _s:
-                            async with _s.post(url, json=payload,
-                                               timeout=_aio.ClientTimeout(total=3)) as _r:
-                                _data = await _r.json()
-                                sigs = _data.get("result", [])
-                                if sigs:
-                                    # Cek transaksi creator dalam 60 detik terakhir
-                                    recent = [tx for tx in sigs
-                                              if time.time() - tx.get("blockTime", 0) < 60]
-                                    if recent:
-                                        # Fetch detail untuk cek apakah SELL token kita
-                                        enhanced_url = f"https://api-mainnet.helius-rpc.com/v0/transactions?api-key={key}"
-                                        recent_sigs = [tx["signature"] for tx in recent]
-                                        async with _s.post(enhanced_url,
-                                                           json={"transactions": recent_sigs},
-                                                           timeout=_aio.ClientTimeout(total=4)) as _r2:
-                                            txs = await _r2.json()
-                                            for tx in (txs or []):
-                                                tt = tx.get("tokenTransfers", [])
-                                                for t in tt:
-                                                    # Creator jual token kita (token keluar dari creator ke pool)
-                                                    if (t.get("mint") == record.token_address and
-                                                        t.get("fromUserAccount") == record.creator_address):
-                                                        sell_amt = t.get("tokenAmount", 0)
-                                                        logger.warning(
-                                                            f"[Bot] 🚨 {record.token_name} CREATOR SELL DETECTED! "
-                                                            f"Amount: {sell_amt:,.0f} → EXIT segera"
-                                                        )
-                                                        await self._exit_position(
-                                                            record, current_price, pnl_pct,
-                                                            ExitReason.SELL_PRESSURE
-                                                        )
-                                                        return
+                        token_balance = await self.trader.get_token_balance(record.token_address)
+                    except:
+                        pass
+                    # Jupiter TP check DISABLED
+                    # TP via DexScreener price lebih akurat
+                    # (entry_price & current_price keduanya DexScreener,
+    #                 tidak ada double distortion dari Jupiter routing)
+                    if self._sell_locks.get(record.token_address):
+                        continue
+                    try:
+                        async with __import__("aiohttp").ClientSession() as s:
+                            url = f"https://api.dexscreener.com/latest/dex/tokens/{record.token_address}"
+                            async with s.get(url, timeout=__import__("aiohttp").ClientTimeout(total=5)) as r:
+                                if r.status == 200:
+                                    data = await r.json()
+                                    pairs = data.get("pairs") or []
+                                    sol_pairs = [p for p in pairs if p.get("chainId") == "solana"]
+                                    if sol_pairs:
+                                        best = max(sol_pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
+                                        current_price = float(best.get("priceUsd") or current_price)
+                                        txns_5m = best.get("txns", {}).get("m5", {})
+                                        buys_5m  = int(txns_5m.get("buys") or 0)
+                                        sells_5m = int(txns_5m.get("sells") or 0)
+                                        total_txns = buys_5m + sells_5m
+                                        sell_ratio = sells_5m / total_txns if total_txns > 0 else 0
                     except Exception:
-                        pass  # Fail-safe: gagal deteksi → lanjut monitor normal
+                        pass
 
-                # Timer DISABLED
-                # (andalkan TP + creator sell detection)
-            except Exception as e:
-                logger.error(f"[Bot] Monitor error for {record.token_name}: {e}")
-                # Force exit on error
-                await self._exit_position(record, current_price, 0, ExitReason.MANUAL)
-                return
+                    # Hitung PnL
+                    pnl_pct = ((current_price - record.entry_price) / record.entry_price * 100
+                               if record.entry_price > 0 else 0)
+
+                    # Stop Loss check
+                    if pnl_pct <= config.STOP_LOSS_PCT:
+                        await self._exit_position(record, current_price, pnl_pct, ExitReason.STOP_LOSS)
+                        return
+
+                    # Take Profit 10%
+                    if pnl_pct >= config.TAKE_PROFIT_PCT:
+                        await self._exit_position(record, current_price, pnl_pct, ExitReason.TAKE_PROFIT)
+                        return
+                    # Sell pressure check DISABLED
+                    # (microcap volatile = sering false trigger)
+                    # Digantikan oleh creator sell detection (real-time)
+
+                    # Creator/insider sell detection
+                    if record.creator_address and elapsed > 30:
+                        try:
+                            from config import HELIUS_API_KEYS
+                            key = HELIUS_API_KEYS[int(elapsed) % len(HELIUS_API_KEYS)]
+                            url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+                            payload = {
+                                "jsonrpc": "2.0", "id": 1,
+                                "method": "getSignaturesForAddress",
+                                "params": [record.creator_address, {"limit": 5}]
+                            }
+                            import aiohttp as _aio
+                            async with _aio.ClientSession() as _s:
+                                async with _s.post(url, json=payload,
+                                                   timeout=_aio.ClientTimeout(total=3)) as _r:
+                                    _data = await _r.json()
+                                    sigs = _data.get("result", [])
+                                    if sigs:
+                                        # Cek transaksi creator dalam 60 detik terakhir
+                                        recent = [tx for tx in sigs
+                                                  if time.time() - tx.get("blockTime", 0) < 60]
+                                        if recent:
+                                            # Fetch detail untuk cek apakah SELL token kita
+                                            enhanced_url = f"https://api-mainnet.helius-rpc.com/v0/transactions?api-key={key}"
+                                            recent_sigs = [tx["signature"] for tx in recent]
+                                            async with _s.post(enhanced_url,
+                                                               json={"transactions": recent_sigs},
+                                                               timeout=_aio.ClientTimeout(total=4)) as _r2:
+                                                txs = await _r2.json()
+                                                for tx in (txs or []):
+                                                    tt = tx.get("tokenTransfers", [])
+                                                    for t in tt:
+                                                        # Creator jual token kita (token keluar dari creator ke pool)
+                                                        if (t.get("mint") == record.token_address and
+                                                            t.get("fromUserAccount") == record.creator_address):
+                                                            sell_amt = t.get("tokenAmount", 0)
+                                                            logger.warning(
+                                                                f"[Bot] 🚨 {record.token_name} CREATOR SELL DETECTED! "
+                                                                f"Amount: {sell_amt:,.0f} → EXIT segera"
+                                                            )
+                                                            await self._exit_position(
+                                                                record, current_price, pnl_pct,
+                                                                ExitReason.SELL_PRESSURE
+                                                            )
+                                                            return
+                        except Exception:
+                            pass  # Fail-safe: gagal deteksi → lanjut monitor normal
+
+                    # Timer DISABLED
+                    # (andalkan TP + creator sell detection)
+                except Exception as e:
+                    logger.error(f"[Bot] Monitor error for {record.token_name}: {e}")
+                    # Force exit on error
+                    await self._exit_position(record, current_price, 0, ExitReason.MANUAL)
+                    return
+        finally:
+            ws_stop.set()
+            if not ws_task.done():
+                ws_task.cancel()
+            logger.info(f"[WS] Price stream stopped: {record.token_name}")
 
     async def _exit_position(
         self,
