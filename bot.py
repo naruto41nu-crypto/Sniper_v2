@@ -345,8 +345,8 @@ class SniperBot:
                 return
             if isinstance(jupiter_price, float) and jupiter_price > 0 and token.price_usd > 0:
                 price_diff_pct = abs(jupiter_price - token.price_usd) / token.price_usd * 100
-                if price_diff_pct > 5:
-                    logger.warning(f"[Bot] {token.name} SKIP - harga Jupiter vs DexScreener selisih {price_diff_pct:.1f}% (token sedang bergerak cepat)")
+                if price_diff_pct > 3:
+                    logger.warning(f"[Bot] {token.name} SKIP - harga Jupiter vs DexScreener selisih {price_diff_pct:.1f}% > 3% (token sedang bergerak cepat)")
                     return
                 logger.info(f"[Bot] {token.name} price check OK | Jupiter={jupiter_price:.8f} DexScreener={token.price_usd:.8f} diff={price_diff_pct:.1f}%")
             self._sol_before_trade = await self.trader.get_sol_balance()
