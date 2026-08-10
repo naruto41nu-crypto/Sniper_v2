@@ -287,16 +287,51 @@ class Trader:
                                     continue
                                 sig = msg["params"]["result"]["value"]["signature"]
                                 
-                                # Fetch enhanced tx untuk dapat price
-                                # Rate limit: tunggu sebentar sebelum fetch
-                                await asyncio.sleep(0.5)
-                                async with s.post(enhanced_url,
-                                                  json={"transactions": [sig]},
-                                                  timeout=aiohttp.ClientTimeout(total=4)) as r:
-                                    txs = await r.json()
-                                    if not isinstance(txs, list) or not txs:
+                                # Fetch tx via standard RPC (tidak kena rate limit enhanced API)
+                                await asyncio.sleep(0.3)
+                                async with s.post(url, json={
+                                    "jsonrpc": "2.0", "id": 1,
+                                    "method": "getTransaction",
+                                    "params": [sig, {
+                                        "encoding": "jsonParsed",
+                                        "maxSupportedTransactionVersion": 0
+                                    }]
+                                }, timeout=aiohttp.ClientTimeout(total=4)) as r:
+                                    rpc_data = await r.json()
+                                    tx_raw = rpc_data.get("result")
+                                    if not tx_raw:
                                         continue
-                                    tx = txs[0]
+                                    # Convert ke format enhanced tx yang kompatibel
+                                    meta = tx_raw.get("meta", {})
+                                    pre_token  = meta.get("preTokenBalances", [])
+                                    post_token = meta.get("postTokenBalances", [])
+                                    # Build tokenTransfers dari pre/post balances
+                                    tt = []
+                                    for pre in pre_token:
+                                        post_match = next((p for p in post_token 
+                                                          if p.get("accountIndex") == pre.get("accountIndex")), None)
+                                        if not post_match:
+                                            continue
+                                        pre_amt  = float(pre.get("uiTokenAmount", {}).get("uiAmount") or 0)
+                                        post_amt = float(post_match.get("uiTokenAmount", {}).get("uiAmount") or 0)
+                                        diff = pre_amt - post_amt
+                                        if abs(diff) < 0.001:
+                                            continue
+                                        mint_addr = pre.get("mint", "")
+                                        owner = pre.get("owner", "")
+                                        tt.append({
+                                            "mint": mint_addr,
+                                            "tokenAmount": abs(diff),
+                                            "fromUserAccount": owner if diff > 0 else "",
+                                            "toUserAccount": owner if diff < 0 else "",
+                                        })
+                                    tx = {
+                                        "type": "SWAP",
+                                        "source": "PUMP_AMM",
+                                        "tokenTransfers": tt,
+                                        "timestamp": tx_raw.get("blockTime", 0),
+                                        "nativeTransfers": [],
+                                    }
                                     if tx.get("type") != "SWAP":
                                         continue
                                     if tx.get("source") not in WHITELIST:
