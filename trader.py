@@ -288,6 +288,8 @@ class Trader:
                                 sig = msg["params"]["result"]["value"]["signature"]
                                 
                                 # Fetch enhanced tx untuk dapat price
+                                # Rate limit: tunggu sebentar sebelum fetch
+                                await asyncio.sleep(0.5)
                                 async with s.post(enhanced_url,
                                                   json={"transactions": [sig]},
                                                   timeout=aiohttp.ClientTimeout(total=4)) as r:
