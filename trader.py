@@ -254,6 +254,7 @@ class Trader:
             key = self._next_helius_key()
             ws_url = f"wss://mainnet.helius-rpc.com/?api-key={key}"
             enhanced_url = f"https://api-mainnet.helius-rpc.com/v0/transactions?api-key={key}"
+            rpc_url = f"https://mainnet.helius-rpc.com/?api-key={key}"
             
             try:
                 async with websockets.connect(
@@ -289,7 +290,7 @@ class Trader:
                                 
                                 # Fetch tx via standard RPC (tidak kena rate limit enhanced API)
                                 await asyncio.sleep(0.3)
-                                async with s.post(url, json={
+                                async with s.post(rpc_url, json={
                                     "jsonrpc": "2.0", "id": 1,
                                     "method": "getTransaction",
                                     "params": [sig, {
