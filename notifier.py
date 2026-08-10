@@ -70,8 +70,9 @@ class Notifier:
             f"📋 {token_address}\n"
             f"💰 Modal: {entry_sol:.4f} SOL (≈${entry_usd:.2f})\n"
             f"💵 Entry: ${entry_price:.10f}\n"
+            f"🎯 TP target: ${entry_price * (1 + config.TAKE_PROFIT_PCT/100):.10f} (+{config.TAKE_PROFIT_PCT:.0f}%)\n"
             f"🔗 TX: {tx_hash}\n"
-            f"⏳ Timer {config.TRADE_DURATION_MIN} menit dimulai..."
+            f"📡 WS monitor: aktif"
         )
         await self.send(text)
         # Log untuk rekap
@@ -91,14 +92,25 @@ class Notifier:
         icon = "🏆" if pnl_pct >= 0 else "🔴"
         mode = "🟡 [DRY RUN] " if dry_run else ""
         pnl_str = f"+{pnl_pct:.2f}%" if pnl_pct >= 0 else f"{pnl_pct:.2f}%"
+        
+        # Map exit reason ke deskripsi yang lebih informatif
+        reason_map = {
+            "Take Profit"  : "✅ Take Profit +10%",
+            "Sell Pressure": "🚨 Creator Sell/Rug Detected",
+            "Stop Loss"    : "🛑 Stop Loss",
+            "Timer Habis"  : "⏰ Timer Habis",
+            "Manual"       : "👤 Manual Exit",
+        }
+        reason_display = reason_map.get(reason, f"📌 {reason}")
+        
         text = (
             f"{icon} {mode}SELL EXECUTED\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"🪙 Token: {token_name}\n"
             f"📋 Address: {token_address}\n"
             f"📈 PnL: {pnl_str} (≈ ${abs(pnl_usd):.2f})\n"
-            f"📌 Alasan: {reason}\n"
-            f"🔗 TX: {tx_hash}\n"
+            f"📌 {reason_display}\n"
+            f"🔗 TX: {tx_hash}"
         )
         await self.send(text)
         # Log untuk rekap

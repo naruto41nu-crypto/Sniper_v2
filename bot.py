@@ -168,8 +168,8 @@ class SniperBot:
             f"⚙️ Mode: {mode}\n"
             f"⏱️ Uptime: {uptime:.0f} menit\n"
             f"🔍 Discan: {self.scanner._scan_count}\n"
-            f"✅ Lolos filter: {self._stats['scanned']}\n"
-            f"🛡️ Safety passed: {self._stats['filtered']}\n"
+            f"✅ Lolos scan awal: {self._stats['scanned']}\n"
+            f"🛡️ Lolos safety+candle: {self._stats['filtered']}\n"
             f"🟢 Buy: {self._stats['bought']}\n"
             f"🔴 Sell: {self._stats['sold']}\n"
             f"💰 PnL: ${self._stats['pnl_usd']:+.2f}\n"
@@ -740,10 +740,11 @@ class SniperBot:
             f"🚀 <b>Sniper Bot v2 Started!</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"⚙️ Mode: {mode}\n"
-            f"💰 Fixed size: {config.FIXED_ENTRY_SOL} SOL\n"
-            f"🎯 Max concurrent: {config.MAX_CONCURRENT}\n"
-            f"⏱️ Timer: {config.TRADE_DURATION_MIN} menit\n"
-            f"📡 Scanner: DexScreener"
+            f"💰 Entry size: 50% saldo per trade\n"
+            f"🎯 Max concurrent: {config.MAX_CONCURRENT} posisi\n"
+            f"📡 Price monitor: Helius WS ~300ms\n"
+            f"🛡️ Exit: TP {config.TAKE_PROFIT_PCT:.0f}% | Creator detect | SL -99%\n"
+            f"💧 Min likuiditas: ${config.SCAN_MIN_LIQUIDITY:,.0f}"
         )
 
         # Check expired positions after load
