@@ -4,6 +4,7 @@ trader.py — Buy via Pump.fun API, Sell via Jupiter
 import asyncio
 import aiohttp
 import base64
+import json
 import logging
 import time
 from typing import Optional, Tuple
