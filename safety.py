@@ -209,9 +209,22 @@ class SafetyChecker:
             if score < 50:
                 return SafetyResult(passed=False, score=score,
                     reason=f"Score terlalu rendah untuk boost: {score} < 50")
-            # Cek creator rug dan top holder longgar
+            # Cek creator rug
             if creator_rug:
                 return SafetyResult(passed=False, score=score, reason="Creator history rug")
+            # Cek mint authority (bisa inflate supply)
+            if not mint_disabled:
+                return SafetyResult(passed=False, score=score,
+                    reason="Mint authority masih aktif (boost)")
+            # Cek freeze authority (bisa freeze holder)
+            if not freeze_disabled:
+                return SafetyResult(passed=False, score=score,
+                    reason="Freeze authority masih aktif (boost)")
+            # Cek top holder data tersedia
+            if top10_pct <= 0:
+                return SafetyResult(passed=False, score=score,
+                    reason="Data top holder tidak tersedia (boost)")
+            # Cek top holder longgar
             if top10_pct > config.BOOST_MAX_TOP_HOLDER:
                 return SafetyResult(passed=False, score=score,
                     top10_pct=top10_pct,
