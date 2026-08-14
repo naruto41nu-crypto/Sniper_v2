@@ -349,6 +349,31 @@ class SniperBot:
                     logger.warning(f"[Bot] {token.name} SKIP - harga Jupiter vs DexScreener selisih {price_diff_pct:.1f}% > 3% (token sedang bergerak cepat)")
                     return
                 logger.info(f"[Bot] {token.name} price check OK | Jupiter={jupiter_price:.8f} DexScreener={token.price_usd:.8f} diff={price_diff_pct:.1f}%")
+            # Validasi pair_address masih aktif (ada tx recent dalam 60 detik)
+            if token.pair_address and not config.DRY_RUN:
+                try:
+                    import time as _t
+                    key = self.trader._next_helius_key()
+                    rpc_url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+                    async with __import__("aiohttp").ClientSession() as _s:
+                        async with _s.post(rpc_url, json={
+                            "jsonrpc": "2.0", "id": 1,
+                            "method": "getSignaturesForAddress",
+                            "params": [token.pair_address, {"limit": 5}]
+                        }, timeout=__import__("aiohttp").ClientTimeout(total=4)) as _r:
+                            _data = await _r.json()
+                            _sigs = _data.get("result", [])
+                            if not _sigs:
+                                logger.warning(f"[Bot] {token.name} SKIP - pair tidak ada transaksi sama sekali")
+                                return
+                            latest_ts = _sigs[0].get("blockTime", 0)
+                            age_sec = _t.time() - latest_ts
+                            if age_sec > 120:  # Pair sepi > 2 menit
+                                logger.warning(f"[Bot] {token.name} SKIP - pair tidak aktif: tx terakhir {age_sec:.0f}s lalu")
+                                return
+                            logger.info(f"[Bot] {token.name} pair aktif: tx terakhir {age_sec:.0f}s lalu ✅")
+                except Exception as _e:
+                    logger.warning(f"[Bot] {token.name} pair validation error: {_e} - lanjut")
             self._sol_before_trade = await self.trader.get_sol_balance()
             tx_hash, buy_ok = await self.trader.buy_token_jupiter(token.address, entry_sol)
             if not buy_ok:
