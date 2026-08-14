@@ -205,7 +205,11 @@ class SafetyChecker:
                 is_rugged = data.get("rugged", False)
                 creator_rug = is_rugged or creator_rug
 
-            # Hanya cek creator rug dan top holder longgar
+            # Cek score minimum (lebih longgar dari normal: 50 vs 100)
+            if score < 50:
+                return SafetyResult(passed=False, score=score,
+                    reason=f"Score terlalu rendah untuk boost: {score} < 50")
+            # Cek creator rug dan top holder longgar
             if creator_rug:
                 return SafetyResult(passed=False, score=score, reason="Creator history rug")
             if top10_pct > config.BOOST_MAX_TOP_HOLDER:
