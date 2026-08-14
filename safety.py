@@ -193,6 +193,7 @@ class SafetyChecker:
                 freeze_disabled = data.get("freeze_disabled", False)
                 top10_pct = data.get("top10_pct", 100.0)
                 creator_rug = data.get("creator_rug", False)
+                lp_burned = data.get("lp_burned", False)
                 creator_address = ""
             else:
                 parsed = self._parse_rugcheck(data)
@@ -201,6 +202,7 @@ class SafetyChecker:
                 freeze_disabled = parsed["freeze_disabled"]
                 top10_pct = parsed["top10_pct"]
                 creator_rug = parsed["creator_rug"]
+                lp_burned = parsed.get("lp_burned", False)
                 creator_address = data.get("creator", "")
                 is_rugged = data.get("rugged", False)
                 creator_rug = is_rugged or creator_rug
