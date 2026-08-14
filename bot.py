@@ -369,9 +369,8 @@ class SniperBot:
                             latest_ts = _sigs[0].get("blockTime", 0)
                             age_sec = _t.time() - latest_ts
                             if age_sec > 120:  # Pair sepi > 2 menit
-                                logger.warning(f"[Bot] {token.name} SKIP - pair tidak aktif: tx terakhir {age_sec:.0f}s lalu")
                                 return
-                            logger.info(f"[Bot] {token.name} pair aktif: tx terakhir {age_sec:.0f}s lalu ✅")
+                            logger.info(f"[Bot] {token.name} pair OK: tx terakhir {age_sec:.0f}s lalu ✅")
                 except Exception as _e:
                     logger.warning(f"[Bot] {token.name} pair validation error: {_e} - lanjut")
             self._sol_before_trade = await self.trader.get_sol_balance()
