@@ -509,6 +509,9 @@ class SniperBot:
         await asyncio.sleep(30)  # Tunggu token account ter-index di RPC
         entry_time    = record.entry_time
         current_price = record.entry_price
+        peak_price    = record.entry_price  # Track harga tertinggi
+        current_tp    = config.TAKE_PROFIT_PCT  # Dynamic TP (bisa berubah)
+        grace_end     = time.time() + config.GRACE_PERIOD_SECONDS
 
         # WebSocket real-time price stream (~300ms latency)
         ws_stop = asyncio.Event()
@@ -579,13 +582,42 @@ class SniperBot:
                     pnl_pct = ((current_price - record.entry_price) / record.entry_price * 100
                                if record.entry_price > 0 else 0)
 
-                    # Stop Loss check
+                    # Update peak price
+                    if current_price > peak_price:
+                        peak_price = current_price
+
+                    # GRACE PERIOD: Diam 45 detik pertama (anti-wick)
+                    if time.time() < grace_end:
+                        continue
+
+                    # PHASE 2: DYNAMIC TP - Trailing TP dari peak
+                    peak_pnl = ((peak_price - record.entry_price) / record.entry_price * 100
+                                if record.entry_price > 0 else 0)
+                    if peak_pnl >= config.TP_TRAILING_ACTIVATION:
+                        trailing_tp = peak_pnl - config.TP_TRAILING_DISTANCE
+                        current_tp = max(trailing_tp, config.TAKE_PROFIT_PCT)
+
+                    # PHASE 1: TRAILING STOP dari peak
+                    pnl_from_peak = ((current_price - peak_price) / peak_price * 100
+                                     if peak_price > 0 else 0)
+                    if pnl_pct >= config.TRAILING_STOP_ACTIVATION:
+                        if pnl_from_peak <= -config.TRAILING_STOP_DISTANCE:
+                            logger.info(f"[Bot] {record.token_name} TRAILING STOP: "
+                                       f"peak={peak_pnl:+.1f}% drop={pnl_from_peak:.1f}% exit={pnl_pct:+.1f}%")
+                            await self._exit_position(record, current_price, pnl_pct, ExitReason.STOP_LOSS)
+                            return
+
+                    # Stop Loss statis (fallback -99%)
                     if pnl_pct <= config.STOP_LOSS_PCT:
                         await self._exit_position(record, current_price, pnl_pct, ExitReason.STOP_LOSS)
                         return
 
-                    # Take Profit 10%
-                    if pnl_pct >= config.TAKE_PROFIT_PCT:
+                    # Dynamic Take Profit
+                    if pnl_pct >= current_tp:
+                        logger.info(f"[Bot] {record.token_name} TAKE PROFIT: "
+                                   f"pnl={pnl_pct:+.1f}% tp={current_tp:.1f}% peak={peak_pnl:+.1f}%")
+                        await self._exit_position(record, current_price, pnl_pct, ExitReason.TAKE_PROFIT)
+                        return
                         await self._exit_position(record, current_price, pnl_pct, ExitReason.TAKE_PROFIT)
                         return
                     # Sell pressure check DISABLED
