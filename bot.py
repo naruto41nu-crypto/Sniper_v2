@@ -321,8 +321,12 @@ class SniperBot:
             return
 
         slot = len(self.active_trades) + 1
-        sol_balance = await self.trader.get_sol_balance()
         sol_price = await self.trader.get_sol_price_usd()
+        # Dry run pakai virtual balance $20 untuk simulasi realistis
+        if config.DRY_RUN:
+            sol_balance = 20.0 / sol_price  # Virtual $20
+        else:
+            sol_balance = await self.trader.get_sol_balance()
         entry_sol = sol_balance * 0.5  # 50% modal per trade
         max_entry_from_liquidity = (token.liquidity_usd * 0.01) / sol_price
         entry_sol = min(entry_sol, max_entry_from_liquidity)
@@ -352,7 +356,7 @@ class SniperBot:
             # Validasi pair_address masih aktif (ada tx recent dalam 60 detik)
             if token.pair_address and not config.DRY_RUN:
                 try:
-                    import time as _t
+                    # import time as _t - sudah di top level
                     key = self.trader._next_helius_key()
                     rpc_url = f"https://mainnet.helius-rpc.com/?api-key={key}"
                     async with __import__("aiohttp").ClientSession() as _s:
@@ -367,7 +371,7 @@ class SniperBot:
                                 logger.warning(f"[Bot] {token.name} SKIP - pair tidak ada transaksi sama sekali")
                                 return
                             latest_ts = _sigs[0].get("blockTime", 0)
-                            age_sec = _t.time() - latest_ts
+                            age_sec = time.time() - latest_ts
                             if age_sec > 120:  # Pair sepi > 2 menit
                                 return
                             logger.info(f"[Bot] {token.name} pair OK: tx terakhir {age_sec:.0f}s lalu ✅")
@@ -693,7 +697,7 @@ class SniperBot:
                     pnl_pct = ((sol_change - record.entry_sol) / record.entry_sol) * 100
                     logger.info(f"[Bot] Real PnL {record.token_name}: {pnl_pct:.2f}% (sol_change={sol_change:+.6f})")
                     if pnl_pct > 0:
-                        import time
+                        # import time - sudah di top level
                         self.profited_tokens[record.token_address] = time.time()
                         logger.info(f"[Bot] {record.token_name} masuk cooldown 24 jam (boost={record.is_boost})")
             pnl_usd = record.entry_usd * (pnl_pct / 100)
