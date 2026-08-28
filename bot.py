@@ -149,9 +149,10 @@ class SniperBot:
                             if pairs:
                                 best = max(pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
                                 current_price = float(best.get("priceUsd") or rec.entry_price)
-            except Exception:
-                pass
+            except Exception as _e:
+                logger.warning(f"[Bot] Timer exit price fetch error: {_e}")
             pnl_pct = ((current_price - rec.entry_price) / rec.entry_price * 100) if rec.entry_price > 0 else 0.0
+            logger.info(f"[Bot] Timer exit {rec.token_name}: entry={rec.entry_price:.8f} current={current_price:.8f} pnl={pnl_pct:+.2f}%")
             await self._exit_position(rec, current_price, pnl_pct, ExitReason.TIMER)
 
     def _resume_positions(self):
