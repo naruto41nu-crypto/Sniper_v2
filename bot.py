@@ -95,6 +95,7 @@ class SniperBot:
         self._start_time = time.time()
         self._virtual_balance_sol = 100.0 / 73.0  # Virtual $20 untuk dry run
         self._trade_stats = {"win": 0, "loss": 0, "pnl_usd": 0.0, "pnl_sol": 0.0}
+        self._ws_prices: Dict[str, dict] = {}  # token_address: {value, last_update}
         self._sol_before_trade = 0.0
         self._stats_interval = 1800  # 30 menit
         self._last_stats_send = time.time()
@@ -137,20 +138,33 @@ class SniperBot:
                 expired.append((addr, rec))
         for addr, rec in expired:
             logger.info(f"[Bot] Force exit expired position: {rec.token_name}")
-            # Ambil harga aktual saat timer exit
+            # Ambil harga dari WS price (paling akurat, sudah realtime)
+            # WS price disimpan di active_trades record
             current_price = rec.entry_price
-            try:
-                async with __import__("aiohttp").ClientSession() as s:
-                    url = f"https://api.dexscreener.com/latest/dex/tokens/{rec.token_address}"
-                    async with s.get(url, timeout=__import__("aiohttp").ClientTimeout(total=5)) as r:
-                        if r.status == 200:
-                            data = await r.json()
-                            pairs = [p for p in (data.get("pairs") or []) if p.get("chainId") == "solana"]
-                            if pairs:
-                                best = max(pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
-                                current_price = float(best.get("priceUsd") or rec.entry_price)
-            except Exception as _e:
-                logger.warning(f"[Bot] Timer exit price fetch error: {_e}")
+            
+            # Coba ambil dari WS price stream yang aktif
+            ws_data = self._ws_prices.get(rec.token_address)
+            if ws_data and ws_data.get("last_update", 0) > 0:
+                current_price = ws_data.get("value", rec.entry_price)
+                logger.info(f"[Bot] Timer exit {rec.token_name}: pakai WS price")
+            else:
+                # Fallback: DexScreener
+                try:
+                    async with __import__("aiohttp").ClientSession() as s:
+                        url = f"https://api.dexscreener.com/latest/dex/tokens/{rec.token_address}"
+                        async with s.get(url, timeout=__import__("aiohttp").ClientTimeout(total=5)) as r:
+                            if r.status == 200:
+                                data = await r.json()
+                                pairs = [p for p in (data.get("pairs") or []) if p.get("chainId") == "solana"]
+                                if pairs:
+                                    best = max(pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
+                                    fetched = float(best.get("priceUsd") or 0)
+                                    if fetched > 0:
+                                        current_price = fetched
+                                        logger.info(f"[Bot] Timer exit {rec.token_name}: pakai DexScreener price")
+                except Exception as _e:
+                    logger.warning(f"[Bot] Timer exit price fetch error: {_e}")
+            
             pnl_pct = ((current_price - rec.entry_price) / rec.entry_price * 100) if rec.entry_price > 0 else 0.0
             logger.info(f"[Bot] Timer exit {rec.token_name}: entry={rec.entry_price:.8f} current={current_price:.8f} pnl={pnl_pct:+.2f}%")
             await self._exit_position(rec, current_price, pnl_pct, ExitReason.TIMER)
@@ -524,6 +538,11 @@ class SniperBot:
                 if sol_usd > 0:
                     ws_price["value"] = price_sol * sol_usd
                     ws_price["last_update"] = time.time()
+                    # Simpan ke _ws_prices untuk akses dari timer exit
+                    self._ws_prices[record.token_address] = {
+                        "value": ws_price["value"],
+                        "last_update": ws_price["last_update"]
+                    }
             except Exception:
                 pass
 
