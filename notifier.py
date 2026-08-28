@@ -102,6 +102,7 @@ class Notifier:
             "Token Mati"   : "💀 Token Mati",
             "Manual"       : "👤 Manual Exit",
         }
+        reason_display = reason_map.get(reason, f"📌 {reason}")
         
         text = (
             f"{icon} {mode}SELL EXECUTED\n"
