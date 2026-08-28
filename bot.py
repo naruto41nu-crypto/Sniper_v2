@@ -218,10 +218,19 @@ class SniperBot:
         text = "🗂️ <b>Trade Aktif</b>\n━━━━━━━━━━━━━━━━━━━━\n"
         for addr, rec in self.active_trades.items():
             elapsed = (time.time() - rec.entry_time) / 60
+            # Ambil harga terkini dari WS atau entry price
+            ws_data = self._ws_prices.get(addr)
+            current_price = ws_data.get("value", rec.entry_price) if ws_data else rec.entry_price
+            pnl_pct = ((current_price - rec.entry_price) / rec.entry_price * 100) if rec.entry_price > 0 else 0
+            pnl_usd = rec.entry_usd * (pnl_pct / 100)
+            pnl_icon = "🟢" if pnl_pct >= 0 else "🔴"
+            timer = rec.duration_min
+            remaining = max(0, timer - elapsed)
             text += (
                 f"🪙 {rec.token_name} | Slot {rec.slot}\n"
                 f"   Entry: {rec.entry_sol:.4f} SOL (≈${rec.entry_usd:.2f})\n"
-                f"   Elapsed: {elapsed:.1f} menit\n"
+                f"   {pnl_icon} PnL: {pnl_pct:+.2f}% (≈${pnl_usd:+.2f})\n"
+                f"   ⏱️ {elapsed:.1f}m / {timer}m | sisa {remaining:.1f}m\n"
             )
         await self.notifier.send(text)
 
