@@ -1247,6 +1247,90 @@ class Trader:
 
         return None  # Should not reach here
 
+
+    async def simulate_sell(self, mint_address: str, token_amount: int) -> tuple[bool, str]:
+        """
+        Simulasi sell token via Jupiter sebelum actual buy.
+        Return: (success, reason)
+        """
+        try:
+            key = self._next_helius_key()
+            worker_url = config.JUPITER_WORKER_URL
+            SOL_MINT = "So11111111111111111111111111111111111111112"
+            
+            async with aiohttp.ClientSession() as s:
+                # Get quote: token → SOL
+                quote_url = (
+                    f"{worker_url}/swap/v1/quote"
+                    f"?inputMint={mint_address}"
+                    f"&outputMint={SOL_MINT}"
+                    f"&amount={token_amount}"
+                    f"&slippageBps=5000"
+                )
+                async with s.get(quote_url, timeout=aiohttp.ClientTimeout(total=5)) as r:
+                    if r.status != 200:
+                        return False, f"Quote HTTP {r.status}"
+                    quote = await r.json()
+                    if "error" in quote:
+                        return False, f"Quote error: {quote['error']}"
+                    
+                    out_lamports = int(quote.get("outAmount", 0))
+                    if out_lamports < 1000:  # < 0.000001 SOL output
+                        return False, f"Output terlalu kecil: {out_lamports} lamports"
+                
+                # Build swap transaction
+                swap_payload = {
+                    "quoteResponse"           : quote,
+                    "userPublicKey"           : self.wallet_pubkey,
+                    "wrapAndUnwrapSol"        : True,
+                    "dynamicComputeUnitLimit" : True,
+                    "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 10000, "priorityLevel": "low"}},
+                }
+                async with s.post(
+                    f"{worker_url}/swap/v1/swap",
+                    json=swap_payload,
+                    timeout=aiohttp.ClientTimeout(total=8)
+                ) as r:
+                    if r.status != 200:
+                        return False, f"Swap build HTTP {r.status}"
+                    data = await r.json()
+                    if "error" in data:
+                        return False, f"Swap build error: {data['error']}"
+                    tx_b64 = data.get("swapTransaction")
+                    if not tx_b64:
+                        return False, "No swap transaction returned"
+                
+                # Simulate via Helius RPC
+                rpc_url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+                async with s.post(rpc_url, json={
+                    "jsonrpc": "2.0", "id": 1,
+                    "method": "simulateTransaction",
+                    "params": [tx_b64, {
+                        "encoding"              : "base64",
+                        "sigVerify"             : False,
+                        "replaceRecentBlockhash": True,
+                        "commitment"            : "processed",
+                    }]
+                }, timeout=aiohttp.ClientTimeout(total=8)) as r:
+                    sim_data = await r.json()
+                    result = sim_data.get("result", {}).get("value", {})
+                    err = result.get("err")
+                    if err:
+                        return False, f"Simulasi gagal: {err}"
+                    
+                    logs = result.get("logs", [])
+                    # Cek apakah ada error di logs
+                    for log in logs:
+                        if "failed" in log.lower() or "error" in log.lower():
+                            return False, f"Simulasi log error: {log[:80]}"
+                    
+                    return True, "Simulasi sell berhasil"
+                    
+        except asyncio.TimeoutError:
+            return False, "Timeout saat simulasi sell"
+        except Exception as e:
+            return False, f"Error simulasi: {e}"
+
     async def buy_token_jupiter(self, token_address: str, amount_sol: float) -> Tuple[Optional[str], bool]:
         """Beli token via Jupiter dengan validasi dan retry mechanism"""
         try:

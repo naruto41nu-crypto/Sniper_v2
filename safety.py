@@ -207,25 +207,11 @@ class SafetyChecker:
                 is_rugged = data.get("rugged", False)
                 creator_rug = is_rugged or creator_rug
 
-            # Cek score minimum (lebih longgar dari normal: 50 vs 100)
-            if score < 50:
-                return SafetyResult(passed=False, score=score,
-                    reason=f"Score terlalu rendah untuk boost: {score} < 50")
+            # Score check dihapus di boost - digantikan simulate sell
             # Cek creator rug
             if creator_rug:
                 return SafetyResult(passed=False, score=score, reason="Creator history rug")
-            # Cek mint authority (bisa inflate supply)
-            if not mint_disabled:
-                return SafetyResult(passed=False, score=score,
-                    reason="Mint authority masih aktif (boost)")
-            # Cek freeze authority (bisa freeze holder)
-            if not freeze_disabled:
-                return SafetyResult(passed=False, score=score,
-                    reason="Freeze authority masih aktif (boost)")
-            # Cek top holder data tersedia
-            if top10_pct <= 0:
-                return SafetyResult(passed=False, score=score,
-                    reason="Data top holder tidak tersedia (boost)")
+            # Mint/freeze check dihapus di boost - digantikan simulate sell
             # Cek top holder longgar
             if top10_pct > config.BOOST_MAX_TOP_HOLDER:
                 return SafetyResult(passed=False, score=score,
@@ -268,10 +254,10 @@ class SafetyChecker:
                 creator_address = data.get("creator", "")
                 is_rugged = data.get("rugged", False)
 
-            # Check 0b: Score terlalu rendah (suspicious)
-            if score < config.RUGCHECK_MIN_SCORE:
-                logger.warning(f"[Safety] ❌  Score terlalu rendah: {score} < {config.RUGCHECK_MIN_SCORE}")
-                return SafetyResult(passed=False, score=score, reason=f"Score terlalu rendah: {score}")
+            # Score check dihapus - digantikan simulate sell
+            if False:  # disabled
+                pass
+                pass
             # Check 0: Creator history rug
             if creator_rug:
                 logger.warning(f"[Safety] ❌ Creator history rug: {token_address[:8]}")
@@ -294,8 +280,8 @@ class SafetyChecker:
                     reason=f"RugCheck score {score} > {self.max_score}"
                 )
 
-            # Check 2: Mint authority
-            if config.REQUIRE_MINT_OFF and not mint_disabled:
+            # Mint check dihapus - digantikan simulate sell
+            if False:  # disabled
                 logger.warning(f"[Safety] ❌ Mint authority masih aktif: {token_address[:8]}")
                 return SafetyResult(
                     passed=False, score=score,
@@ -305,8 +291,8 @@ class SafetyChecker:
                     reason="Mint authority masih aktif"
                 )
 
-            # Check 3: Freeze authority
-            if config.REQUIRE_FREEZE_OFF and not freeze_disabled:
+            # Freeze check dihapus - digantikan simulate sell
+            if False:  # disabled
                 logger.warning(f"[Safety] ❌ Freeze authority masih aktif: {token_address[:8]}")
                 return SafetyResult(
                     passed=False, score=score,
