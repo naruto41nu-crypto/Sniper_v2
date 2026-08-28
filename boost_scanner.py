@@ -93,6 +93,12 @@ class BoostScanner:
             return False, f"Boost chg5m terlalu rendah: {token.price_chg_5m:.1f}%"
         if token.price_chg_5m > config.BOOST_MAX_PRICE_CHG:
             return False, f"Boost chg5m terlalu tinggi: {token.price_chg_5m:.1f}%"
+        # Min trades 5m - token boost harusnya aktif diperdagangkan
+        if token.txns_5m_buys < config.BOOST_MIN_TRADES_5M:
+            return False, f"Boost trades 5m terlalu sedikit: {token.txns_5m_buys}"
+        # Max age - token terlalu tua sudah lewat momentum
+        if token.age_sec > config.BOOST_MAX_AGE_SEC:
+            return False, f"Boost token terlalu tua: {token.age_sec//3600:.1f}j"
         return True, "OK"
 
     async def start(self):
