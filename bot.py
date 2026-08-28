@@ -369,23 +369,8 @@ class SniperBot:
             is_boost_tok = getattr(token, "use_boost_safety", False)
             safety_coro = (self.safety.run_boost(token.address) if is_boost_tok
                            else self.safety.run(token.address))
-            candle_coro = self.trader.get_candles_from_helius(
-                token.pair_address, token.address, window_sec=30, lookback_sec=300
-            )
-            safety, candles = await asyncio.gather(safety_coro, candle_coro)
-
-            if not safety.passed:
-                logger.info(f"[Bot] {token.name} DITOLAK safety: {safety.reason}")
-                return
-
-            if not candles:
-                logger.info(f"[Bot] {token.name} DITOLAK - candle data tidak cukup (skip untuk keamanan)")
-                return
-            pattern = await self.trader.analyze_candle_pattern(candles)
-            if not pattern["ok"]:
-                logger.info(f"[Bot] {token.name} DITOLAK candle: {pattern['reason']}")
-                return
-            logger.info(f"[Bot] {token.name} LULUS candle Helius ({len(candles)} candle)")
+            safety = await safety_coro
+            # Candle filter DISABLED - terlalu spesifik, bottleneck signal
 
             # Filter tambahan: dev wallet age check
             if safety.creator_address:
