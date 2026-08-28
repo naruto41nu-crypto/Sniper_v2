@@ -179,12 +179,15 @@ class Notifier:
                         elif text == "/resume":
                             bot_instance.paused = False
                             await self.send("▶️ Bot dilanjutkan.")
+                        elif text == "/rekap":
+                            await bot_instance.cmd_rekap()
                         elif text == "/help":
                             await self.send(
                                 "📚 <b>Commands:</b>\n"
                                 "/status - Status bot\n"
                                 "/trades - Trade aktif\n"
                                 "/balance - Saldo wallet\n"
+                                "/rekap - Rekap win/loss & PnL\n"
                                 "/pause - Pause bot\n"
                                 "/resume - Resume bot\n"
                                 "/help - Bantuan"

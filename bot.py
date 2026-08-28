@@ -94,6 +94,7 @@ class SniperBot:
         }
         self._start_time = time.time()
         self._virtual_balance_sol = 20.0 / 73.0  # Virtual $20 untuk dry run
+        self._trade_stats = {"win": 0, "loss": 0, "pnl_usd": 0.0, "pnl_sol": 0.0}
         self._sol_before_trade = 0.0
         self._stats_interval = 1800  # 30 menit
         self._last_stats_send = time.time()
@@ -192,6 +193,38 @@ class SniperBot:
                 f"   Entry: {rec.entry_sol:.4f} SOL (≈${rec.entry_usd:.2f})\n"
                 f"   Elapsed: {elapsed:.1f} menit\n"
             )
+        await self.notifier.send(text)
+
+    async def cmd_rekap(self):
+        sol_price = await self.trader.get_sol_price_usd()
+        if config.DRY_RUN:
+            balance = self._virtual_balance_sol
+            balance_label = "💰 Virtual Balance (DRY RUN)"
+        else:
+            balance = await self.trader.get_sol_balance()
+            balance_label = "💰 Saldo Wallet"
+        
+        stats = self._trade_stats
+        total = stats["win"] + stats["loss"]
+        wr = stats["win"] / total * 100 if total > 0 else 0
+        
+        pnl_icon = "🟢" if stats["pnl_usd"] >= 0 else "🔴"
+        
+        text = (
+            f"📊 <b>Rekap Trading</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"🟢 Win  : {stats['win']} trade\n"
+            f"🔴 Loss : {stats['loss']} trade\n"
+            f"📈 WR   : {wr:.1f}%\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"{pnl_icon} PnL SOL: {stats['pnl_sol']:+.4f} SOL\n"
+            f"{pnl_icon} PnL USD: ${stats['pnl_usd']:+.2f}\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"{balance_label}\n"
+            f"💵 {balance:.4f} SOL (≈${balance*sol_price:.2f})\n"
+            f"📊 Start : $20.00 | Now: ${balance*sol_price:.2f}\n"
+            f"📈 Return: {((balance*sol_price - 20) / 20 * 100):+.1f}%"
+        )
         await self.notifier.send(text)
 
     async def cmd_balance(self):
@@ -703,6 +736,14 @@ class SniperBot:
                 sol_return = record.entry_sol * (1 + pnl_pct / 100)
                 self._virtual_balance_sol += sol_return
                 sol_price_now = await self.trader.get_sol_price_usd()
+                pnl_sol = sol_return - record.entry_sol
+                # Track win/loss
+                if pnl_pct >= 0:
+                    self._trade_stats["win"] += 1
+                else:
+                    self._trade_stats["loss"] += 1
+                self._trade_stats["pnl_sol"] += pnl_sol
+                self._trade_stats["pnl_usd"] += pnl_sol * sol_price_now
                 logger.info(f"[DryRun] Virtual balance: {self._virtual_balance_sol:.4f} SOL (${self._virtual_balance_sol*sol_price_now:.2f}) setelah sell {record.token_name} ({pnl_pct:+.1f}%)")
             if tx_hash and tx_hash not in ("SELL_FAILED_RETRY",) and not config.DRY_RUN:
                 await asyncio.sleep(15)  # Tunggu Helius index TX
@@ -761,6 +802,15 @@ class SniperBot:
 
     # ─── Stats Loop ───────────────────────────────────────────────────────
 
+    async def _timer_loop(self):
+        """Cek posisi expired setiap 30 detik"""
+        while True:
+            try:
+                await self._check_expired_positions()
+            except Exception as e:
+                logger.error(f"[Bot] Timer loop error: {e}")
+            await asyncio.sleep(30)
+
     async def _stats_loop(self):
         """Save stats ke file untuk dashboard"""
         import json as _json
@@ -816,6 +866,7 @@ class SniperBot:
             self.notifier.worker(),
             self.notifier.listen_commands(self),
             self._stats_loop(),
+            self._timer_loop(),
         )
 
 
