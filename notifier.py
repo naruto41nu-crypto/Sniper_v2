@@ -95,7 +95,7 @@ class Notifier:
         
         # Map exit reason ke deskripsi yang lebih informatif
         reason_map = {
-            "Take Profit"  : "✅ Take Profit +10%",
+           "Take Profit"  : "✅ Take Profit ",
             "Sell Pressure": "🚨 Creator Sell/Rug Detected",
             "Stop Loss"    : "🛑 Stop Loss",
             "Timer Habis"  : "⏰ Timer Habis",
