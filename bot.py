@@ -492,17 +492,16 @@ class SniperBot:
                 except Exception as _e:
                     logger.warning(f"[Bot] {token.name} pair validation error: {_e} - lanjut")
             # Simulate sell sebelum buy - empirical proof token bisa dijual
-            if not config.DRY_RUN:
-                try:
-                    # Estimasi token amount yang akan kita dapat (pakai 1000 token sebagai proxy)
-                    sim_amount = 1_000_000_000  # 1 milyar token units (standard PumpSwap decimals)
-                    sim_ok, sim_reason = await self.trader.simulate_sell(token.address, sim_amount)
-                    if not sim_ok:
-                        logger.warning(f"[Bot] {token.name} SKIP - simulasi sell gagal: {sim_reason}")
-                        return
-                    logger.info(f"[Bot] {token.name} simulasi sell OK ✅ ({sim_reason})")
-                except Exception as _e:
-                    logger.warning(f"[Bot] {token.name} simulasi sell error: {_e} - lanjut")
+            try:
+                # Estimasi token amount yang akan kita dapat (pakai 1000 token sebagai proxy)
+                sim_amount = 1_000_000_000  # 1 milyar token units (standard PumpSwap decimals)
+                sim_ok, sim_reason = await self.trader.simulate_sell(token.address, sim_amount)
+                if not sim_ok:
+                    logger.warning(f"[Bot] {token.name} SKIP - simulasi sell gagal: {sim_reason}")
+                    return
+                logger.info(f"[Bot] {token.name} simulasi sell OK ✅ ({sim_reason})")
+            except Exception as _e:
+                logger.warning(f"[Bot] {token.name} simulasi sell error: {_e} - lanjut")
             self._sol_before_trade = await self.trader.get_sol_balance()
             tx_hash, buy_ok = await self.trader.buy_token_jupiter(token.address, entry_sol)
             if not buy_ok:
