@@ -93,6 +93,7 @@ class SniperBot:
             "pnl_usd":  0.0,
         }
         self._start_time = time.time()
+        self._virtual_balance_sol = 20.0 / 73.0  # Virtual $20 untuk dry run
         self._sol_before_trade = 0.0
         self._stats_interval = 1800  # 30 menit
         self._last_stats_send = time.time()
@@ -194,8 +195,13 @@ class SniperBot:
         await self.notifier.send(text)
 
     async def cmd_balance(self):
-        balance = await self.trader.get_sol_balance()
         sol_price = await self.trader.get_sol_price_usd()
+        if config.DRY_RUN:
+            balance = self._virtual_balance_sol
+            label = "💰 Virtual Balance (DRY RUN)"
+        else:
+            balance = await self.trader.get_sol_balance()
+            label = label
         usd = balance * sol_price
         await self.notifier.send(
             f"💰 <b>Saldo Wallet</b>\n"
@@ -322,9 +328,9 @@ class SniperBot:
 
         slot = len(self.active_trades) + 1
         sol_price = await self.trader.get_sol_price_usd()
-        # Dry run pakai virtual balance $20 untuk simulasi realistis
+        # Dry run pakai virtual balance untuk simulasi realistis
         if config.DRY_RUN:
-            sol_balance = 20.0 / sol_price  # Virtual $20
+            sol_balance = self._virtual_balance_sol
         else:
             sol_balance = await self.trader.get_sol_balance()
         entry_sol = sol_balance * 0.5  # 50% modal per trade
@@ -337,6 +343,9 @@ class SniperBot:
             tx_hash  = f"DRY_BUY_{token.address[:8]}_{int(time.time())}"
             buy_ok   = True
             buy_price = token.price_usd
+            # Kurangi virtual balance saat buy
+            self._virtual_balance_sol -= entry_sol
+            logger.info(f"[DryRun] Virtual balance: {self._virtual_balance_sol:.4f} SOL (${self._virtual_balance_sol*sol_price:.2f}) setelah buy {token.name}")
         else:
             # Pre-entry checks PARALEL (Helius + GeckoTerminal + Jupiter)
             # Pre-entry checks PARALEL (GeckoTerminal + Jupiter)
@@ -690,6 +699,12 @@ class SniperBot:
                     await asyncio.sleep(wait)
 
             # Hitung PnL dari on-chain TX (akurat)
+            # Update virtual balance saat dry run sell
+            if config.DRY_RUN:
+                sol_return = record.entry_sol * (1 + pnl_pct / 100)
+                self._virtual_balance_sol += sol_return
+                sol_price_now = await self.trader.get_sol_price_usd()
+                logger.info(f"[DryRun] Virtual balance: {self._virtual_balance_sol:.4f} SOL (${self._virtual_balance_sol*sol_price_now:.2f}) setelah sell {record.token_name} ({pnl_pct:+.1f}%)")
             if tx_hash and tx_hash not in ("SELL_FAILED_RETRY",) and not config.DRY_RUN:
                 await asyncio.sleep(15)  # Tunggu Helius index TX
                 sol_change = await self.trader.get_tx_sol_change(tx_hash)
