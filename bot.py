@@ -81,6 +81,8 @@ class SniperBot:
         self.active_trades: Dict[str, TradeRecord] = {}
         self.boost_trades: Dict[str, TradeRecord] = {}
         self.profited_tokens: Dict[str, float] = {}  # token_address: timestamp trade (semua trade)
+        self._cooldown_file = '/home/ubuntu/sniper_v2/cooldown.json'
+        self._load_cooldown()
         self._sell_locks: Dict[str, bool] = {}  # addr: sedang_sell
         self.pending_addrs: set = set()  # Token yang sedang diproses
         self.paused = False
@@ -128,6 +130,29 @@ class SniperBot:
                 self._save_positions()
             except Exception as e:
                 logger.warning(f"[Bot] Load positions error: {e}")
+
+    def _load_cooldown(self):
+        """Load cooldown dari file"""
+        import json, os
+        if os.path.exists(self._cooldown_file):
+            try:
+                with open(self._cooldown_file) as f:
+                    data = json.load(f)
+                # Hanya load yang masih dalam 24 jam
+                now = time.time()
+                self.profited_tokens = {k: v for k, v in data.items() if now - v < 86400}
+                logger.info(f"[Bot] Loaded {len(self.profited_tokens)} cooldown entries")
+            except Exception as e:
+                logger.warning(f"[Bot] Cooldown load error: {e}")
+
+    def _save_cooldown(self):
+        """Save cooldown ke file"""
+        import json
+        try:
+            with open(self._cooldown_file, 'w') as f:
+                json.dump(self.profited_tokens, f)
+        except Exception as e:
+            logger.warning(f"[Bot] Cooldown save error: {e}")
 
     async def _check_expired_positions(self):
         """Check dan exit posisi yang sudah expired saat load"""
@@ -833,6 +858,7 @@ class SniperBot:
                         logger.info(f"[Bot] {record.token_name} masuk cooldown 24 jam (boost={record.is_boost})")
             # Cooldown 24 jam untuk semua trade (profit maupun loss)
             self.profited_tokens[record.token_address] = time.time()
+            self._save_cooldown()
             pnl_usd = record.entry_usd * (pnl_pct / 100)
 
             # Update stats
