@@ -303,7 +303,7 @@ class SniperBot:
 
         # Cek cooldown token yang sudah profit (24 jam)
         # Berlaku untuk SEMUA pipeline (normal & boost)
-        import time
+        # import time - sudah di top level
         profit_time = self.profited_tokens.get(token.address)
         if profit_time and time.time() - profit_time < 86400:
             remaining = int((86400 - (time.time() - profit_time)) / 3600)
