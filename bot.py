@@ -313,8 +313,6 @@ class SniperBot:
                 f"SOL: {balance:.4f} SOL\n"
                 f"USD: ≈${usd:.2f}"
             )
-            f"USD: ≈${usd:.2f}"
-        )
 
     # ─── Token Processing ─────────────────────────────────────────────────
 
