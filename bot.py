@@ -295,14 +295,24 @@ class SniperBot:
         sol_price = await self.trader.get_sol_price_usd()
         if config.DRY_RUN:
             balance = self._virtual_balance_sol
-            label = "💰 Virtual Balance (DRY RUN)"
+            active_sol = sum(rec.entry_sol for rec in self.active_trades.values())
+            available_sol = balance - active_sol
+            await self.notifier.send(
+                f"💰 <b>Virtual Balance (DRY RUN)</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"💵 Total  : {balance:.4f} SOL (≈${balance*sol_price:.2f})\n"
+                f"📊 Posisi : {active_sol:.4f} SOL (≈${active_sol*sol_price:.2f})\n"
+                f"💧 Liquid : {available_sol:.4f} SOL (≈${available_sol*sol_price:.2f})\n"
+                f"📈 Return : {((balance*sol_price - 100) / 100 * 100):+.1f}% dari $100"
+            )
         else:
             balance = await self.trader.get_sol_balance()
-            label = label
-        usd = balance * sol_price
-        await self.notifier.send(
-            f"💰 <b>Saldo Wallet</b>\n"
-            f"SOL: {balance:.4f} SOL\n"
+            usd = balance * sol_price
+            await self.notifier.send(
+                f"💰 <b>Saldo Wallet</b>\n"
+                f"SOL: {balance:.4f} SOL\n"
+                f"USD: ≈${usd:.2f}"
+            )
             f"USD: ≈${usd:.2f}"
         )
 
