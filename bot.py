@@ -383,14 +383,6 @@ class SniperBot:
                 logger.info(f"[Bot] {token.name} Funding OK: {fund_check['reason']}")
 
             # Filter tambahan: price spike check (dari candle data)
-            if len(candles) >= 2:
-                last  = candles[-1]
-                prev  = candles[-2]
-                if prev["v"] > 0 and last["o"] > 0:
-                    price_chg = abs(last["c"] - last["o"]) / last["o"] * 100
-                    if price_chg > 20:
-                        logger.info(f"[Bot] {token.name} DITOLAK price spike: {price_chg:.1f}% dalam 1 candle (>20%)")
-                        return
 
         except Exception as e:
             logger.warning(f"[Bot] Safety error {token.name}: {e}")
