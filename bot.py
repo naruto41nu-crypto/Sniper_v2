@@ -364,53 +364,52 @@ class SniperBot:
             f"age={token.age_sec:.0f}s"
         )
 
-        # Safety check + candle pattern check (paralel, hanya saat LIVE)
-        if not config.DRY_RUN:
-            try:
-                is_boost_tok = getattr(token, "use_boost_safety", False)
-                safety_coro = (self.safety.run_boost(token.address) if is_boost_tok
-                               else self.safety.run(token.address))
-                candle_coro = self.trader.get_candles_from_helius(
-                    token.pair_address, token.address, window_sec=30, lookback_sec=300
-                )
-                safety, candles = await asyncio.gather(safety_coro, candle_coro)
+        # Safety check + candle pattern check (berlaku di semua mode)
+        try:
+            is_boost_tok = getattr(token, "use_boost_safety", False)
+            safety_coro = (self.safety.run_boost(token.address) if is_boost_tok
+                           else self.safety.run(token.address))
+            candle_coro = self.trader.get_candles_from_helius(
+                token.pair_address, token.address, window_sec=30, lookback_sec=300
+            )
+            safety, candles = await asyncio.gather(safety_coro, candle_coro)
 
-                if not safety.passed:
-                    logger.info(f"[Bot] {token.name} DITOLAK safety: {safety.reason}")
-                    return
-
-                if not candles:
-                    logger.info(f"[Bot] {token.name} DITOLAK - candle data tidak cukup (skip untuk keamanan)")
-                    return
-                pattern = await self.trader.analyze_candle_pattern(candles)
-                if not pattern["ok"]:
-                    logger.info(f"[Bot] {token.name} DITOLAK candle: {pattern['reason']}")
-                    return
-                logger.info(f"[Bot] {token.name} LULUS candle Helius ({len(candles)} candle)")
-
-                # Filter tambahan: dev wallet age check
-                if safety.creator_address:
-                    dev_check = await self.safety.check_dev_wallet_age(
-                        safety.creator_address, min_age_hours=1.0
-                    )
-                    if not dev_check["ok"]:
-                        logger.info(f"[Bot] {token.name} DITOLAK dev wallet: {dev_check['reason']}")
-                        return
-                    logger.info(f"[Bot] {token.name} Dev wallet OK: {dev_check['reason']}")
-
-                # Filter tambahan: price spike check (dari candle data)
-                if len(candles) >= 2:
-                    last  = candles[-1]
-                    prev  = candles[-2]
-                    if prev["v"] > 0 and last["o"] > 0:
-                        price_chg = abs(last["c"] - last["o"]) / last["o"] * 100
-                        if price_chg > 20:
-                            logger.info(f"[Bot] {token.name} DITOLAK price spike: {price_chg:.1f}% dalam 1 candle (>20%)")
-                            return
-
-            except Exception as e:
-                logger.warning(f"[Bot] Safety error {token.name}: {e}")
+            if not safety.passed:
+                logger.info(f"[Bot] {token.name} DITOLAK safety: {safety.reason}")
                 return
+
+            if not candles:
+                logger.info(f"[Bot] {token.name} DITOLAK - candle data tidak cukup (skip untuk keamanan)")
+                return
+            pattern = await self.trader.analyze_candle_pattern(candles)
+            if not pattern["ok"]:
+                logger.info(f"[Bot] {token.name} DITOLAK candle: {pattern['reason']}")
+                return
+            logger.info(f"[Bot] {token.name} LULUS candle Helius ({len(candles)} candle)")
+
+            # Filter tambahan: dev wallet age check
+            if safety.creator_address:
+                dev_check = await self.safety.check_dev_wallet_age(
+                    safety.creator_address, min_age_hours=1.0
+                )
+                if not dev_check["ok"]:
+                    logger.info(f"[Bot] {token.name} DITOLAK dev wallet: {dev_check['reason']}")
+                    return
+                logger.info(f"[Bot] {token.name} Dev wallet OK: {dev_check['reason']}")
+
+            # Filter tambahan: price spike check (dari candle data)
+            if len(candles) >= 2:
+                last  = candles[-1]
+                prev  = candles[-2]
+                if prev["v"] > 0 and last["o"] > 0:
+                    price_chg = abs(last["c"] - last["o"]) / last["o"] * 100
+                    if price_chg > 20:
+                        logger.info(f"[Bot] {token.name} DITOLAK price spike: {price_chg:.1f}% dalam 1 candle (>20%)")
+                        return
+
+        except Exception as e:
+            logger.warning(f"[Bot] Safety error {token.name}: {e}")
+            return
 
         # Cek cooldown token (24 jam setelah trade apapun - profit maupun loss)
         # Berlaku untuk SEMUA pipeline (normal & boost)
