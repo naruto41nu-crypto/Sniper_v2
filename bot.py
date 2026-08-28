@@ -457,20 +457,21 @@ class SniperBot:
         """Monitor posisi sampai timer habis atau exit condition terpenuhi"""
         duration_sec  = record.duration_min * 60
         token_balance = None
-        check_interval = 3  # Cek setiap 3 detik
+        check_interval = 0.5  # Cek setiap 0.5 detik (WS primary)
         await asyncio.sleep(30)  # Tunggu token account ter-index di RPC
         entry_time    = record.entry_time
         current_price = record.entry_price
 
         # WebSocket real-time price stream (~300ms latency)
         ws_stop = asyncio.Event()
-        ws_price = {"value": current_price}
+        ws_price = {"value": current_price, "last_update": 0.0}
 
         async def on_price_update(price_sol: float):
             try:
                 sol_usd = await self.trader.get_sol_price_usd()
                 if sol_usd > 0:
                     ws_price["value"] = price_sol * sol_usd
+                    ws_price["last_update"] = time.time()
             except Exception:
                 pass
 
@@ -496,37 +497,35 @@ class SniperBot:
                 try:
                     elapsed = time.time() - entry_time
 
-                    # Ambil harga terkini dari DexScreener
+                    # WS PRIMARY: pakai harga dari WebSocket
                     sell_ratio = 0
-                    # Ambil balance token untuk Jupiter quote
-                    try:
-                        token_balance = await self.trader.get_token_balance(record.token_address)
-                    except:
-                        pass
-                    # Jupiter TP check DISABLED
-                    # TP via DexScreener price lebih akurat
-                    # (entry_price & current_price keduanya DexScreener,
-    #                 tidak ada double distortion dari Jupiter routing)
+                    ws_age = time.time() - ws_price.get("last_update", 0)
+                    if ws_price["last_update"] > 0:
+                        current_price = ws_price["value"]
+                    
+                    # DexScreener FALLBACK: hanya kalau WS tidak update > 5 detik
+                    if ws_age > 5:
+                        try:
+                            async with __import__("aiohttp").ClientSession() as s:
+                                url = f"https://api.dexscreener.com/latest/dex/tokens/{record.token_address}"
+                                async with s.get(url, timeout=__import__("aiohttp").ClientTimeout(total=5)) as r:
+                                    if r.status == 200:
+                                        data = await r.json()
+                                        pairs = data.get("pairs") or []
+                                        sol_pairs = [p for p in pairs if p.get("chainId") == "solana"]
+                                        if sol_pairs:
+                                            best = max(sol_pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
+                                            current_price = float(best.get("priceUsd") or current_price)
+                                            txns_5m = best.get("txns", {}).get("m5", {})
+                                            buys_5m  = int(txns_5m.get("buys") or 0)
+                                            sells_5m = int(txns_5m.get("sells") or 0)
+                                            total_txns = buys_5m + sells_5m
+                                            sell_ratio = sells_5m / total_txns if total_txns > 0 else 0
+                        except Exception:
+                            pass
+                    
                     if self._sell_locks.get(record.token_address):
                         continue
-                    try:
-                        async with __import__("aiohttp").ClientSession() as s:
-                            url = f"https://api.dexscreener.com/latest/dex/tokens/{record.token_address}"
-                            async with s.get(url, timeout=__import__("aiohttp").ClientTimeout(total=5)) as r:
-                                if r.status == 200:
-                                    data = await r.json()
-                                    pairs = data.get("pairs") or []
-                                    sol_pairs = [p for p in pairs if p.get("chainId") == "solana"]
-                                    if sol_pairs:
-                                        best = max(sol_pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
-                                        current_price = float(best.get("priceUsd") or current_price)
-                                        txns_5m = best.get("txns", {}).get("m5", {})
-                                        buys_5m  = int(txns_5m.get("buys") or 0)
-                                        sells_5m = int(txns_5m.get("sells") or 0)
-                                        total_txns = buys_5m + sells_5m
-                                        sell_ratio = sells_5m / total_txns if total_txns > 0 else 0
-                    except Exception:
-                        pass
 
                     # Hitung PnL
                     pnl_pct = ((current_price - record.entry_price) / record.entry_price * 100
