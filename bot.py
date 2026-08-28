@@ -93,7 +93,7 @@ class SniperBot:
             "pnl_usd":  0.0,
         }
         self._start_time = time.time()
-        self._virtual_balance_sol = 20.0 / 73.0  # Virtual $20 untuk dry run
+        self._virtual_balance_sol = 100.0 / 73.0  # Virtual $20 untuk dry run
         self._trade_stats = {"win": 0, "loss": 0, "pnl_usd": 0.0, "pnl_sol": 0.0}
         self._sol_before_trade = 0.0
         self._stats_interval = 1800  # 30 menit
@@ -222,8 +222,8 @@ class SniperBot:
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"{balance_label}\n"
             f"💵 {balance:.4f} SOL (≈${balance*sol_price:.2f})\n"
-            f"📊 Start : $20.00 | Now: ${balance*sol_price:.2f}\n"
-            f"📈 Return: {((balance*sol_price - 20) / 20 * 100):+.1f}%"
+            f"📊 Start : $100.00 | Now: ${balance*sol_price:.2f}\n"
+            f"📈 Return: {((balance*sol_price - 100) / 100 * 100):+.1f}%"
         )
         await self.notifier.send(text)
 
