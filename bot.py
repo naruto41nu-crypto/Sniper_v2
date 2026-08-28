@@ -137,7 +137,22 @@ class SniperBot:
                 expired.append((addr, rec))
         for addr, rec in expired:
             logger.info(f"[Bot] Force exit expired position: {rec.token_name}")
-            await self._exit_position(rec, rec.entry_price, 0.0, ExitReason.TIMER)
+            # Ambil harga aktual saat timer exit
+            current_price = rec.entry_price
+            try:
+                async with __import__("aiohttp").ClientSession() as s:
+                    url = f"https://api.dexscreener.com/latest/dex/tokens/{rec.token_address}"
+                    async with s.get(url, timeout=__import__("aiohttp").ClientTimeout(total=5)) as r:
+                        if r.status == 200:
+                            data = await r.json()
+                            pairs = [p for p in (data.get("pairs") or []) if p.get("chainId") == "solana"]
+                            if pairs:
+                                best = max(pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
+                                current_price = float(best.get("priceUsd") or rec.entry_price)
+            except Exception:
+                pass
+            pnl_pct = ((current_price - rec.entry_price) / rec.entry_price * 100) if rec.entry_price > 0 else 0.0
+            await self._exit_position(rec, current_price, pnl_pct, ExitReason.TIMER)
 
     def _resume_positions(self):
         """Resume monitoring untuk posisi aktif yang masih belum expired"""
