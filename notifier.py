@@ -95,13 +95,13 @@ class Notifier:
         
         # Map exit reason ke deskripsi yang lebih informatif
         reason_map = {
-           "Take Profit"  : "✅ Take Profit ",
+            "Take Profit"  : "✅ Take Profit",
             "Sell Pressure": "🚨 Creator Sell/Rug Detected",
-            "Stop Loss"    : "🛑 Stop Loss",
-            "Timer Habis"  : "⏰ Timer Habis",
+            "Stop Loss"    : "🛑 Trailing Stop (turun dari peak)",
+            "Timer Habis"  : "⏰ Timer Habis (tidak mencapai TP)",
+            "Token Mati"   : "💀 Token Mati",
             "Manual"       : "👤 Manual Exit",
         }
-        reason_display = reason_map.get(reason, f"📌 {reason}")
         
         text = (
             f"{icon} {mode}SELL EXECUTED\n"
