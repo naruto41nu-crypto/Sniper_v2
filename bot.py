@@ -80,7 +80,7 @@ class SniperBot:
 
         self.active_trades: Dict[str, TradeRecord] = {}
         self.boost_trades: Dict[str, TradeRecord] = {}
-        self.profited_tokens: Dict[str, float] = {}  # token_address: timestamp profit
+        self.profited_tokens: Dict[str, float] = {}  # token_address: timestamp trade (semua trade)
         self._sell_locks: Dict[str, bool] = {}  # addr: sedang_sell
         self.pending_addrs: set = set()  # Token yang sedang diproses
         self.paused = False
@@ -356,13 +356,13 @@ class SniperBot:
                 logger.warning(f"[Bot] Safety error {token.name}: {e}")
                 return
 
-        # Cek cooldown token yang sudah profit (24 jam)
+        # Cek cooldown token (24 jam setelah trade apapun - profit maupun loss)
         # Berlaku untuk SEMUA pipeline (normal & boost)
         # import time - sudah di top level
         profit_time = self.profited_tokens.get(token.address)
         if profit_time and time.time() - profit_time < 86400:
             remaining = int((86400 - (time.time() - profit_time)) / 3600)
-            logger.info(f"[Bot] {token.name} SKIP - cooldown {remaining}j setelah profit (boost={getattr(token, 'is_boost', False)})")
+            logger.info(f"[Bot] {token.name} SKIP - cooldown {remaining}j setelah trade (boost={getattr(token, 'is_boost', False)})")
             return
         self._stats["filtered"] += 1
 
@@ -803,6 +803,8 @@ class SniperBot:
                         # import time - sudah di top level
                         self.profited_tokens[record.token_address] = time.time()
                         logger.info(f"[Bot] {record.token_name} masuk cooldown 24 jam (boost={record.is_boost})")
+            # Cooldown 24 jam untuk semua trade (profit maupun loss)
+            self.profited_tokens[record.token_address] = time.time()
             pnl_usd = record.entry_usd * (pnl_pct / 100)
 
             # Update stats
