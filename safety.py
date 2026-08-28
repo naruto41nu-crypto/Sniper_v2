@@ -338,3 +338,83 @@ class SafetyChecker:
                 reason="OK",
                 creator_address=creator_address
             )
+
+    async def check_funding_source(self, creator_address: str, helius_keys: list) -> dict:
+        """
+        Check apakah funding source creator punya history rug.
+        Return: {"ok": True/False, "reason": str, "funder": str}
+        """
+        import random
+        key = random.choice(helius_keys)
+        url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+        
+        # Known CEX hot wallets - skip check
+        CEX_WALLETS = {
+            "5tzFkiKscfRcs3FZ49qQnzfmKPSGhGFSJaWbWnFwJLTA",  # Binance
+            "AC5RDfQFmDS1deWZos921JhjEgrjbrSe9Rja9Wb3HYGi",  # OKX
+            "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",  # Bybit
+        }
+        
+        try:
+            async with aiohttp.ClientSession() as s:
+                # Ambil tx pertama dari creator wallet (funding tx)
+                async with s.post(url, json={
+                    "jsonrpc": "2.0", "id": 1,
+                    "method": "getSignaturesForAddress",
+                    "params": [creator_address, {"limit": 10}]
+                }, timeout=aiohttp.ClientTimeout(total=5)) as r:
+                    data = await r.json()
+                    sigs = data.get("result", [])
+                
+                if not sigs:
+                    return {"ok": True, "reason": "No tx history", "funder": "unknown"}
+                
+                # Ambil tx paling lama (oldest = funding tx)
+                oldest_sig = sigs[-1]["signature"]
+                
+                # Fetch detail tx
+                async with s.post(url, json={
+                    "jsonrpc": "2.0", "id": 2,
+                    "method": "getTransaction",
+                    "params": [oldest_sig, {
+                        "encoding": "jsonParsed",
+                        "maxSupportedTransactionVersion": 0
+                    }]
+                }, timeout=aiohttp.ClientTimeout(total=5)) as r:
+                    tx_data = await r.json()
+                    result = tx_data.get("result") or {}
+                
+                # Ambil sender (funder)
+                accounts = result.get("transaction", {}).get("message", {}).get("accountKeys", [])
+                funder = accounts[0].get("pubkey", "") if accounts else ""
+                
+                if not funder:
+                    return {"ok": True, "reason": "Funder unknown", "funder": "unknown"}
+                
+                # Skip kalau CEX
+                if funder in CEX_WALLETS:
+                    return {"ok": True, "reason": f"Funded by CEX ({funder[:8]}...)", "funder": funder}
+                
+                # Cek apakah funder punya rug history di RugCheck
+                async with s.get(
+                    f"https://api.rugcheck.xyz/v1/tokens/creator/{funder}",
+                    timeout=aiohttp.ClientTimeout(total=5)
+                ) as r:
+                    if r.status == 200:
+                        rug_data = await r.json()
+                        rugged_count = len([t for t in (rug_data or []) if t.get("rugged")])
+                        if rugged_count > 0:
+                            return {
+                                "ok": False,
+                                "reason": f"Funder {funder[:8]}... pernah rug {rugged_count}x",
+                                "funder": funder
+                            }
+                
+                # Cek blacklist kita
+                # (akan diimplementasi nanti kalau ada blacklist funder)
+                
+                return {"ok": True, "reason": f"Funder OK ({funder[:8]}...)", "funder": funder}
+                
+        except Exception as e:
+            logger.warning(f"[Safety] Funding check error: {e}")
+            return {"ok": True, "reason": f"Check error - lanjut", "funder": "unknown"}

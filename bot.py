@@ -372,15 +372,15 @@ class SniperBot:
             safety = await safety_coro
             # Candle filter DISABLED - terlalu spesifik, bottleneck signal
 
-            # Filter tambahan: dev wallet age check
+            # Filter: funding source check (ganti dev wallet age)
             if safety.creator_address:
-                dev_check = await self.safety.check_dev_wallet_age(
-                    safety.creator_address, min_age_hours=1.0
+                fund_check = await self.safety.check_funding_source(
+                    safety.creator_address, config.HELIUS_API_KEYS
                 )
-                if not dev_check["ok"]:
-                    logger.info(f"[Bot] {token.name} DITOLAK dev wallet: {dev_check['reason']}")
+                if not fund_check["ok"]:
+                    logger.info(f"[Bot] {token.name} DITOLAK funding: {fund_check['reason']}")
                     return
-                logger.info(f"[Bot] {token.name} Dev wallet OK: {dev_check['reason']}")
+                logger.info(f"[Bot] {token.name} Funding OK: {fund_check['reason']}")
 
             # Filter tambahan: price spike check (dari candle data)
             if len(candles) >= 2:
@@ -498,6 +498,26 @@ class SniperBot:
                 logger.warning(f"[Bot] Buy TX tidak confirmed on-chain: {token.name} | TX: {tx_hash[:20]}")
                 return
             logger.info(f"[Bot] Buy TX confirmed: {token.name} | sol_out={sol_change:.6f} | mint={token.address} | pair={token.pair_address}")
+            # Simpan trade log untuk daily checker
+            try:
+                import json as _json, os as _os
+                _log_file = '/home/ubuntu/sniper_v2/trade_log.json'
+                _logs = []
+                if _os.path.exists(_log_file):
+                    with open(_log_file) as _f:
+                        _logs = _json.load(_f)
+                _logs.append({
+                    "name": token.name,
+                    "address": token.address,
+                    "pair": token.pair_address,
+                    "entry_price": buy_price,
+                    "entry_time": time.time(),
+                    "entry_usd": entry_usd,
+                })
+                with open(_log_file, 'w') as _f:
+                    _json.dump(_logs, _f, indent=2)
+            except Exception as _e:
+                logger.warning(f"[Bot] Trade log error: {_e}")
             buy_price = token.price_usd
             logger.info(f"[Bot] Membuat TradeRecord untuk {token.name}")
 
@@ -850,6 +870,24 @@ class SniperBot:
             # Cooldown 24 jam untuk semua trade (profit maupun loss)
             self.profited_tokens[record.token_address] = time.time()
             self._save_cooldown()
+            # Update trade log dengan exit info
+            try:
+                import json as _json, os as _os
+                _log_file = '/home/ubuntu/sniper_v2/trade_log.json'
+                if _os.path.exists(_log_file):
+                    with open(_log_file) as _f:
+                        _logs = _json.load(_f)
+                    for _t in _logs:
+                        if _t.get("address") == record.token_address and "exit_time" not in _t:
+                            _t["exit_time"] = time.time()
+                            _t["exit_pnl"] = pnl_pct
+                            _t["exit_reason"] = reason.value
+                            _t["exit_price"] = current_price
+                            break
+                    with open(_log_file, 'w') as _f:
+                        _json.dump(_logs, _f, indent=2)
+            except Exception as _e:
+                logger.warning(f"[Bot] Trade log exit error: {_e}")
             pnl_usd = record.entry_usd * (pnl_pct / 100)
 
             # Update stats
