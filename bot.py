@@ -611,8 +611,8 @@ class SniperBot:
                     if ws_price["last_update"] > 0:
                         current_price = ws_price["value"]
                     
-                    # DexScreener FALLBACK: hanya kalau WS tidak update > 5 detik
-                    if ws_age > 5:
+                    # DexScreener FALLBACK: kalau WS tidak update > 2 detik
+                    if ws_age > 2:
                         try:
                             async with __import__("aiohttp").ClientSession() as s:
                                 url = f"https://api.dexscreener.com/latest/dex/tokens/{record.token_address}"
