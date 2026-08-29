@@ -95,7 +95,7 @@ class SniperBot:
             "pnl_usd":  0.0,
         }
         self._start_time = time.time()
-        self._virtual_balance_sol = 100.0 / 73.0  # Virtual $20 untuk dry run
+        self._virtual_balance_sol = 100.0 / 73.0  # Reset fresh  # Virtual $20 untuk dry run
         self._trade_stats = {"win": 0, "loss": 0, "pnl_usd": 0.0, "pnl_sol": 0.0}
         self._ws_prices: Dict[str, dict] = {}  # token_address: {value, last_update}
         self._sol_before_trade = 0.0
@@ -644,8 +644,19 @@ class SniperBot:
                         peak_price = current_price
 
                     # GRACE PERIOD: Diam 45 detik pertama (anti-wick)
+                    # Emergency SL tetap aktif selama grace period
                     if time.time() < grace_end:
+                        if pnl_pct <= config.STOP_LOSS_STATIS:
+                            logger.info(f"[Bot] {record.token_name} EMERGENCY SL selama grace: {pnl_pct:.1f}%")
+                            await self._exit_position(record, current_price, pnl_pct, ExitReason.STOP_LOSS)
+                            return
                         continue
+
+                    # SL STATIS -20% setelah grace period
+                    if pnl_pct <= config.STOP_LOSS_STATIS:
+                        logger.info(f"[Bot] {record.token_name} SL STATIS: {pnl_pct:.1f}%")
+                        await self._exit_position(record, current_price, pnl_pct, ExitReason.STOP_LOSS)
+                        return
 
                     # PHASE 2: DYNAMIC TP - Trailing TP dari peak
                     peak_pnl = ((peak_price - record.entry_price) / record.entry_price * 100

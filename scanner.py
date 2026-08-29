@@ -36,6 +36,14 @@ class TokenData:
 
         total_txns = self.txns_5m_buys + self.txns_5m_sells
         self.buy_ratio = self.txns_5m_buys / total_txns if total_txns > 0 else 0
+        # Sosial media dari DexScreener
+        info = data.get("info") or {}
+        socials = info.get("socials") or []
+        websites = info.get("websites") or []
+        self.has_twitter = any(s.get("type") == "twitter" for s in socials)
+        self.has_telegram = any(s.get("type") == "telegram" for s in socials)
+        self.has_website = len(websites) > 0
+        self.has_social = self.has_twitter or self.has_telegram or self.has_website
 
     def __repr__(self):
         return (f"<Token {self.symbol} | ${self.price_usd:.8f} | "
@@ -145,6 +153,9 @@ class DexScreenerScanner:
         if token.txns_5m_buys < config.MIN_TRADES_5M:
             return False, f"Trades kurang: {token.txns_5m_buys}"
 
+        # Minimal 1 sosial media
+        if not token.has_social:
+            return False, "Tidak ada sosial media"
         return True, "OK"
 
     async def _scan_loop(self):
