@@ -36,6 +36,15 @@ class TokenData:
 
         total_txns = self.txns_5m_buys + self.txns_5m_sells
         self.buy_ratio = self.txns_5m_buys / total_txns if total_txns > 0 else 0
+        # 1m data untuk momentum check
+        self.txns_1m_buys  = int((data.get("txns") or {}).get("m1", {}).get("buys") or 0)
+        self.txns_1m_sells = int((data.get("txns") or {}).get("m1", {}).get("sells") or 0)
+        self.volume_1m     = float((data.get("volume") or {}).get("m1") or 0)
+        # Volume & buys acceleration
+        avg_vol_1m = self.volume_5m / 5 if self.volume_5m > 0 else 0
+        avg_buys_1m = self.txns_5m_buys / 5 if self.txns_5m_buys > 0 else 0
+        self.volume_accel = self.volume_1m / avg_vol_1m if avg_vol_1m > 0 else 0
+        self.buys_accel   = self.txns_1m_buys / avg_buys_1m if avg_buys_1m > 0 else 0
         # Sosial media dari DexScreener
         info = data.get("info") or {}
         socials = info.get("socials") or []
@@ -153,6 +162,17 @@ class DexScreenerScanner:
         if token.txns_5m_buys < config.MIN_TRADES_5M:
             return False, f"Trades kurang: {token.txns_5m_buys}"
 
+        # Saran 1: chg1m filter - momentum harus masih fresh
+        if token.price_chg_1m < config.MIN_PRICE_CHG_1M:
+            return False, f"Momentum 1m lemah: {token.price_chg_1m:.1f}%"
+        if token.price_chg_1m > config.MAX_PRICE_CHG_1M:
+            return False, f"Pump 1m terlalu explosive: {token.price_chg_1m:.1f}%"
+        # Saran 2: Volume acceleration
+        if token.volume_accel < config.MIN_VOLUME_ACCEL:
+            return False, f"Volume tidak akselerasi: {token.volume_accel:.1f}x"
+        # Saran 3: Buys acceleration
+        if token.buys_accel < config.MIN_BUYS_ACCEL:
+            return False, f"Buyer tidak akselerasi: {token.buys_accel:.1f}x"
         # Minimal 1 sosial media
         if not token.has_social:
             return False, "Tidak ada sosial media"
