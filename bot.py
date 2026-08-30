@@ -14,6 +14,7 @@ import config
 from scanner import DexScreenerScanner, TokenData
 from boost_scanner import BoostScanner
 from graduate_scanner import GraduateScanner
+from bonding_scanner import BondingScanner
 from trader import Trader
 from safety import SafetyChecker
 from notifier import Notifier
@@ -76,6 +77,7 @@ class SniperBot:
         self.scanner  = DexScreenerScanner()
         self.boost_scanner = BoostScanner()
         self.grad_scanner   = GraduateScanner()
+        self.bonding_scanner = BondingScanner()
         self.trader   = Trader()
         self.safety   = SafetyChecker()
         self.notifier = Notifier()
@@ -347,6 +349,92 @@ class SniperBot:
             await self._process_token(token)
         finally:
             self.pending_addrs.discard(token.address)
+
+    async def _on_bonding_token(self, token_info: dict):
+        """Callback untuk token baru di bonding curve PumpFun"""
+        name = token_info.get("name", "?")
+        mint = token_info.get("mint", "")
+        creator = token_info.get("creator", "")
+        
+        logger.info(f"[Bot] 🌱 Bonding curve token: {name} | mint={mint[:15]}...")
+        
+        # Check cooldown
+        if mint in self.profited_tokens:
+            return
+        
+        # Funding check creator
+        if creator:
+            import random
+            key = random.choice(config.HELIUS_API_KEYS)
+            fund_check = await self.safety.check_funding_source(creator, config.HELIUS_API_KEYS)
+            if not fund_check["ok"]:
+                logger.info(f"[Bot] {name} DITOLAK bonding funding: {fund_check['reason']}")
+                return
+            logger.info(f"[Bot] {name} bonding funding OK: {fund_check['reason']}")
+        
+        # Check slot
+        if len(self.active_trades) >= config.MAX_CONCURRENT:
+            return
+        
+        # Pre-entry delay 30 detik (lebih pendek karena bonding curve lebih safe)
+        logger.info(f"[Bot] {name} bonding pre-entry delay 30s...")
+        await asyncio.sleep(30)
+        
+        # Fetch harga dari DexScreener setelah delay
+        # (mungkin sudah graduate atau masih di bonding curve)
+        try:
+            async with __import__("aiohttp").ClientSession() as s:
+                async with s.get(
+                    f"https://api.dexscreener.com/latest/dex/tokens/{mint}",
+                    timeout=__import__("aiohttp").ClientTimeout(total=5)
+                ) as r:
+                    d = await r.json()
+                    pairs = [p for p in (d.get("pairs") or []) if p.get("chainId") == "solana"]
+                    
+                    if not pairs:
+                        logger.info(f"[Bot] {name} belum graduate - skip (belum ada di DEX)")
+                        return
+                    
+                    p = max(pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
+                    liq = float((p.get("liquidity") or {}).get("usd") or 0)
+                    chg5m = float((p.get("priceChange") or {}).get("m5") or 0)
+                    price = float(p.get("priceUsd") or 0)
+                    pair_addr = p.get("pairAddress", "")
+                    
+                    if liq < 20000:
+                        logger.info(f"[Bot] {name} SKIP bonding - liq ${liq:,.0f} < $20K")
+                        return
+                    
+                    if chg5m < 0:
+                        logger.info(f"[Bot] {name} SKIP bonding - 5m {chg5m:+.1f}% negatif")
+                        return
+                    
+                    logger.info(f"[Bot] {name} ✅ graduate! liq=${liq:,.0f} 5m={chg5m:+.1f}%")
+                    
+                    # Build TokenData minimal untuk entry
+                    from scanner import TokenData
+                    token_data = {
+                        "baseToken": {"address": mint, "name": name, "symbol": token_info.get("symbol","?")},
+                        "pairAddress": pair_addr,
+                        "dexId": p.get("dexId",""),
+                        "priceUsd": str(price),
+                        "priceChange": p.get("priceChange",{}),
+                        "volume": p.get("volume",{}),
+                        "txns": p.get("txns",{}),
+                        "liquidity": p.get("liquidity",{}),
+                        "marketCap": float(p.get("marketCap") or 0),
+                        "fdv": float(p.get("fdv") or 0),
+                        "pairCreatedAt": p.get("pairCreatedAt", 0),
+                        "info": p.get("info", {}),
+                    }
+                    token = TokenData(token_data)
+                    token.is_boost = False
+                    token.use_boost_safety = False
+                    
+                    await self._process_token(token)
+                    
+        except Exception as e:
+            logger.error(f"[Bot] {name} bonding entry error: {e}")
 
     async def _on_grad_token(self, token):
         """Callback untuk token yang baru graduate dari PumpFun"""
@@ -1034,6 +1122,7 @@ class SniperBot:
         self.scanner.on_token(self._on_token)
         self.boost_scanner.on_token(self._on_boost_token)
         self.grad_scanner.on_token(self._on_grad_token)
+        self.bonding_scanner.on_token(self._on_bonding_token)
 
         # Jalankan semua tasks bersamaan
         await asyncio.gather(
@@ -1044,6 +1133,7 @@ class SniperBot:
             self._stats_loop(),
             self._timer_loop(),
             self.grad_scanner.start(),
+            self.bonding_scanner.start(),
         )
 
 
