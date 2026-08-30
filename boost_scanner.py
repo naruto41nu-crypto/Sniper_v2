@@ -99,6 +99,20 @@ class BoostScanner:
         # Max age - token terlalu tua sudah lewat momentum
         if token.age_sec > config.BOOST_MAX_AGE_SEC:
             return False, f"Boost token terlalu tua: {token.age_sec//3600:.1f}j"
+        # chg1h - genuine momentum
+        if token.price_chg_1h < config.MIN_PRICE_CHG_1H:
+            return False, f"Boost chg1h lemah: {token.price_chg_1h:.1f}%"
+        # chg1m - momentum masih fresh
+        if token.price_chg_1m < config.MIN_PRICE_CHG_1M:
+            return False, f"Boost momentum 1m lemah: {token.price_chg_1m:.1f}%"
+        if token.price_chg_1m > config.MAX_PRICE_CHG_1M:
+            return False, f"Boost pump 1m explosive: {token.price_chg_1m:.1f}%"
+        # Volume acceleration
+        if token.volume_accel < config.MIN_VOLUME_ACCEL:
+            return False, f"Boost volume tidak akselerasi: {token.volume_accel:.1f}x"
+        # Buys acceleration
+        if token.buys_accel < config.MIN_BUYS_ACCEL:
+            return False, f"Boost buyer tidak akselerasi: {token.buys_accel:.1f}x"
         return True, "OK"
 
     async def start(self):
