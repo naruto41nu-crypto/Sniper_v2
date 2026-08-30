@@ -419,6 +419,7 @@ class SniperBot:
                     token = TokenData(token_data)
                     token.is_boost = False
                     token.use_boost_safety = False
+                    token.skip_delay = True  # Bonding: sudah verify Jupiter
                     
                     await self._process_token(token)
         except Exception as e:
@@ -510,9 +511,13 @@ class SniperBot:
 
         # BUY via Jupiter
         # Pre-entry delay: tunggu 60 detik, cek harga masih valid
-        entry_price_check = token.price_usd
-        logger.info(f"[Bot] {token.name} pre-entry delay 60s | price={entry_price_check:.8f}")
-        await asyncio.sleep(60)
+        # Skip untuk bonding curve (sudah verify Jupiter sebelumnya)
+        if getattr(token, 'skip_delay', False):
+            logger.info(f"[Bot] {token.name} skip pre-entry delay (bonding pipeline)")
+        else:
+            entry_price_check = token.price_usd
+            logger.info(f"[Bot] {token.name} pre-entry delay 60s | price={entry_price_check:.8f}")
+            await asyncio.sleep(60)
         
         # Re-check harga setelah delay
         try:
