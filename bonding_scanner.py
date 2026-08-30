@@ -71,14 +71,12 @@ class BondingScanner:
         telegram = data.get("telegram", "")
         website = data.get("website", "")
         
-        # Filter 1: Harus punya sosial media
+        # Filter sosial DISABLED - mayoritas token baru tidak punya sosial
         has_social = bool(twitter or telegram or website)
-        if not has_social:
-            return
         
         # Filter 2: MCap wajar (sudah ada buyer)
         # 30 SOL = initial, lebih dari itu = ada aktivitas
-        if market_cap_sol < 35:
+        if market_cap_sol < 28:
             return
         
         # Filter 3: Nama tidak suspicious
