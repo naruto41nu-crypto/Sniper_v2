@@ -151,8 +151,8 @@ class DexScreenerScanner:
             return False, f"Price chg terlalu kecil: {token.price_chg_5m:.1f}%"
         if token.price_chg_5m > config.MAX_PRICE_CHG_5M:
             return False, f"Price chg terlalu besar: {token.price_chg_5m:.1f}%"
-        if token.price_chg_1h <= 0:
-            return False, f"chg1h negatif: {token.price_chg_1h:.1f}% (trend turun)"
+        if token.price_chg_1h < config.MIN_PRICE_CHG_1H:
+            return False, f"chg1h lemah: {token.price_chg_1h:.1f}%"
 
         # Buy/sell ratio
         if token.buy_ratio < config.MIN_BUY_RATIO:
