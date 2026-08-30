@@ -85,6 +85,20 @@ class BondingScanner:
         if any(w in name_lower for w in blacklist_words):
             return
         
+        # Check Jupiter bisa route token ini
+        worker_url = "https://solanakoin.naruto41-nu.workers.dev"
+        try:
+            async with aiohttp.ClientSession() as _s:
+                _url = (f"{worker_url}/swap/v1/quote"
+                        f"?inputMint=So11111111111111111111111111111111111111112"
+                        f"&outputMint={mint}&amount=10000000&slippageBps=3000")
+                async with _s.get(_url, timeout=aiohttp.ClientTimeout(total=5)) as _r:
+                    if _r.status != 200:
+                        logger.debug(f"[BondingScanner] {name} SKIP - Jupiter tidak bisa route")
+                        return
+        except Exception:
+            return
+        
         logger.info(
             f"[BondingScanner] ✅ {name} (${symbol}) | "
             f"mcap={market_cap_sol:.1f} SOL | "
