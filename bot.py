@@ -13,6 +13,7 @@ from enum import Enum
 import config
 from scanner import DexScreenerScanner, TokenData
 from boost_scanner import BoostScanner
+from graduate_scanner import GraduateScanner
 from trader import Trader
 from safety import SafetyChecker
 from notifier import Notifier
@@ -74,6 +75,7 @@ class SniperBot:
     def __init__(self):
         self.scanner  = DexScreenerScanner()
         self.boost_scanner = BoostScanner()
+        self.grad_scanner   = GraduateScanner()
         self.trader   = Trader()
         self.safety   = SafetyChecker()
         self.notifier = Notifier()
@@ -345,6 +347,14 @@ class SniperBot:
             await self._process_token(token)
         finally:
             self.pending_addrs.discard(token.address)
+
+    async def _on_grad_token(self, token):
+        """Callback untuk token yang baru graduate dari PumpFun"""
+        logger.info(f"[Bot] 🎓 Graduate token: {token.name} | liq=${token.liquidity_usd:,.0f}")
+        # Pakai pipeline normal (dengan semua filter safety)
+        token.is_boost = False
+        token.use_boost_safety = False
+        await self._process_token(token)
 
     async def _on_boost_token(self, token: TokenData):
         """Callback untuk token dari boost scanner"""
@@ -994,6 +1004,7 @@ class SniperBot:
         # Register callback scanner
         self.scanner.on_token(self._on_token)
         self.boost_scanner.on_token(self._on_boost_token)
+        self.grad_scanner.on_token(self._on_grad_token)
 
         # Jalankan semua tasks bersamaan
         await asyncio.gather(
@@ -1003,6 +1014,7 @@ class SniperBot:
             self.notifier.listen_commands(self),
             self._stats_loop(),
             self._timer_loop(),
+            self.grad_scanner.start(),
         )
 
 
