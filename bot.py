@@ -430,6 +430,35 @@ class SniperBot:
         entry_usd = entry_sol * sol_price
 
         # BUY via Jupiter
+        # Pre-entry delay: tunggu 60 detik, cek harga masih valid
+        entry_price_check = token.price_usd
+        logger.info(f"[Bot] {token.name} pre-entry delay 60s | price={entry_price_check:.8f}")
+        await asyncio.sleep(60)
+        
+        # Re-check harga setelah delay
+        try:
+            async with __import__("aiohttp").ClientSession() as _s:
+                async with _s.get(
+                    f"https://api.dexscreener.com/latest/dex/tokens/{token.address}",
+                    timeout=__import__("aiohttp").ClientTimeout(total=5)
+                ) as _r:
+                    _d = await _r.json()
+                    _pairs = [p for p in (_d.get("pairs") or []) if p.get("chainId") == "solana"]
+                    if _pairs:
+                        _p = max(_pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
+                        current_price = float(_p.get("priceUsd") or 0)
+                        if current_price > 0:
+                            price_change = (current_price - entry_price_check) / entry_price_check * 100
+                            if price_change < -15:
+                                logger.warning(f"[Bot] {token.name} SKIP - harga dump {price_change:.1f}% selama delay")
+                                return
+                            if price_change > 20:
+                                logger.warning(f"[Bot] {token.name} SKIP - harga sudah pump {price_change:.1f}% selama delay")
+                                return
+                            logger.info(f"[Bot] {token.name} price check OK setelah delay: {price_change:+.1f}%")
+        except Exception as _e:
+            logger.warning(f"[Bot] {token.name} price recheck error: {_e} - lanjut")
+        
         if config.DRY_RUN:
             tx_hash  = f"DRY_BUY_{token.address[:8]}_{int(time.time())}"
             buy_ok   = True
