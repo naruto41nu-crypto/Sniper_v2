@@ -376,52 +376,37 @@ class SniperBot:
                     logger.info(f"[Bot] {name} DITOLAK bonding funding: {fund_check['reason']}")
                     return
             
-            # Fetch token data dari DexScreener untuk build TokenData
-            async with __import__("aiohttp").ClientSession() as s:
-                async with s.get(
-                    f"https://api.dexscreener.com/latest/dex/tokens/{mint}",
-                    timeout=__import__("aiohttp").ClientTimeout(total=5)
-                ) as r:
-                    d = await r.json()
-                    pairs = [p for p in (d.get("pairs") or []) if p.get("chainId") == "solana"]
-                    
-                    if not pairs:
-                        logger.info(f"[Bot] {name} belum di DEX - skip")
-                        return
-                    
-                    p = max(pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
-                    liq = float((p.get("liquidity") or {}).get("usd") or 0)
-                    price = float(p.get("priceUsd") or 0)
-                    pair_addr = p.get("pairAddress", "")
-                    chg5m = float((p.get("priceChange") or {}).get("m5") or 0)
-                    
-                    if liq < 5000 or price == 0:
-                        logger.info(f"[Bot] {name} SKIP bonding - liq ${liq:,.0f} terlalu kecil")
-                        return
-                    
-                    logger.info(f"[Bot] {name} bonding OK! liq=${liq:,.0f} price=${price:.8f} 5m={chg5m:+.1f}%")
-                    
-                    from scanner import TokenData
-                    token_data = {
-                        "baseToken": {"address": mint, "name": name, "symbol": token_info.get("symbol","?")},
-                        "pairAddress": pair_addr,
-                        "dexId": p.get("dexId",""),
-                        "priceUsd": str(price),
-                        "priceChange": p.get("priceChange",{}),
-                        "volume": p.get("volume",{}),
-                        "txns": p.get("txns",{}),
-                        "liquidity": p.get("liquidity",{}),
-                        "marketCap": float(p.get("marketCap") or 0),
-                        "fdv": float(p.get("fdv") or 0),
-                        "pairCreatedAt": p.get("pairCreatedAt", int(__import__("time").time()*1000)),
-                        "info": p.get("info", {}),
-                    }
-                    token = TokenData(token_data)
-                    token.is_boost = False
-                    token.use_boost_safety = False
-                    token.skip_delay = True  # Bonding: sudah verify Jupiter
-                    
-                    await self._process_token(token)
+            # Bonding curve: Jupiter sudah bisa route, langsung build TokenData
+            # Tidak perlu DexScreener (token masih di bonding curve)
+            import time as _time
+            from scanner import TokenData
+            
+            # Dapatkan price dari Jupiter quote
+            sol_price = await self.trader.get_sol_price_usd()
+            mcap_usd = market_cap_sol * sol_price
+            
+            logger.info(f"[Bot] {name} bonding entry! mcap={market_cap_sol:.0f} SOL (${mcap_usd:,.0f})")
+            
+            token_data = {
+                "baseToken": {"address": mint, "name": name, "symbol": token_info.get("symbol","?")},
+                "pairAddress": "",  # Bonding curve tidak punya pair address
+                "dexId": "pumpfun",
+                "priceUsd": str(mcap_usd / 1_000_000_000),  # Estimasi dari mcap
+                "priceChange": {"m5": 0, "h1": 0},
+                "volume": {"m5": 0},
+                "txns": {"m5": {"buys": 10, "sells": 0}},
+                "liquidity": {"usd": mcap_usd},
+                "marketCap": mcap_usd,
+                "fdv": mcap_usd,
+                "pairCreatedAt": int(_time.time() * 1000),
+                "info": {},
+            }
+            token = TokenData(token_data)
+            token.is_boost = False
+            token.use_boost_safety = False
+            token.skip_delay = True
+            
+            await self._process_token(token)
         except Exception as e:
             logger.error(f"[Bot] {name} bonding error: {e}")
         finally:
