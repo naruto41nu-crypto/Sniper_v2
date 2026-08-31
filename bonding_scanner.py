@@ -71,6 +71,9 @@ class BondingScanner:
         telegram = data.get("telegram", "")
         website = data.get("website", "")
         
+        # Filter nama kosong
+        if not name or name.strip() == "" or name == "?":
+            return
         # Filter sosial DISABLED - mayoritas token baru tidak punya sosial
         has_social = bool(twitter or telegram or website)
         
@@ -94,7 +97,7 @@ class BondingScanner:
                         f"&outputMint={mint}&amount=10000000&slippageBps=3000")
                 async with _s.get(_url, timeout=aiohttp.ClientTimeout(total=5)) as _r:
                     if _r.status != 200:
-                        logger.debug(f"[BondingScanner] {name} SKIP - Jupiter tidak bisa route")
+                        logger.info(f"[BondingScanner] {name} SKIP - Jupiter tidak bisa route")
                         return
         except Exception:
             return
