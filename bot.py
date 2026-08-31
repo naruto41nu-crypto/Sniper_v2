@@ -714,14 +714,23 @@ class SniperBot:
 
         async def _ws_stream_with_log():
             try:
-                await self.trader.stream_price_helius(
-                    record.pair_address, record.token_address,
-                    on_price_update, ws_stop
-                )
+                if record.pair_address:
+                    await self.trader.stream_price_helius(
+                        record.pair_address, record.token_address,
+                        on_price_update, ws_stop
+                    )
+                else:
+                    # Bonding curve: pakai PumpFun WS
+                    sol_price = await self.trader.get_sol_price_usd()
+                    await self.trader.stream_price_pumpfun(
+                        record.token_address,
+                        on_price_update, ws_stop, sol_price
+                    )
             except Exception as e:
                 logger.error(f"[WS] Stream error untuk {record.token_name}: {e}")
-
         ws_task = asyncio.create_task(_ws_stream_with_log())
+        pair_info = record.pair_address[:8] if record.pair_address else "PumpFun-WS"
+        logger.info(f"[WS] Price stream aktif untuk {record.token_name} | pair={pair_info}...")
         logger.info(f"[WS] Price stream aktif untuk {record.token_name} | pair={record.pair_address[:8]}...")
 
         try:
