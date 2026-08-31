@@ -267,10 +267,10 @@ class Trader:
                             is_buy = data.get("txType") == "buy"
                             
                             if sol_amount > 0 and token_amount > 0:
-                                # Price = SOL per token × SOL price in USD
+                                # Kirim price dalam SOL (bukan USD)
+                                # on_price_update di bot.py akan convert ke USD
                                 price_sol = sol_amount / token_amount
-                                price_usd = price_sol * sol_price_usd
-                                await price_callback(price_usd)
+                                await price_callback(price_sol)
                         except asyncio.TimeoutError:
                             continue
                         except Exception as e:
