@@ -396,9 +396,10 @@ class SniperBot:
                             _d = await _r.json()
                             out_amount = int(_d.get("outAmount", 0))
                             if out_amount > 0:
-                                # 1 SOL = out_amount tokens
-                                # price per token = sol_price / out_amount
+                                # 1 SOL in lamports = 1_000_000_000
+                                # price per token = (1 SOL in USD) / out_amount
                                 actual_price_usd = sol_price / out_amount
+                                logger.info(f"[Bot] {name} Jupiter price: 1 SOL → {out_amount:,} tokens | price=${actual_price_usd:.12f}")
             except:
                 actual_price_usd = mcap_usd / 1_000_000_000
             
