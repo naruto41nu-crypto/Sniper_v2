@@ -234,6 +234,53 @@ class Trader:
             return False, 0.0
 
 
+    async def stream_price_pumpfun(self, mint_address: str,
+                                     price_callback, stop_event: asyncio.Event,
+                                     sol_price_usd: float = 107.0):
+        """
+        Stream harga real-time via PumpPortal WebSocket untuk bonding curve token.
+        Setiap ada trade → hitung price → callback.
+        """
+        import websockets
+        while not stop_event.is_set():
+            try:
+                async with websockets.connect(
+                    "wss://pumpportal.fun/api/data",
+                    ping_interval=20,
+                    ping_timeout=10,
+                ) as ws:
+                    # Subscribe ke trade events untuk token ini
+                    await ws.send(json.dumps({
+                        "method": "subscribeTokenTrade",
+                        "keys": [mint_address]
+                    }))
+                    logger.info(f"[WS] PumpFun price stream aktif untuk {mint_address[:10]}...")
+                    
+                    while not stop_event.is_set():
+                        try:
+                            msg = await asyncio.wait_for(ws.recv(), timeout=30)
+                            data = json.loads(msg)
+                            
+                            # Parse trade data
+                            sol_amount = float(data.get("solAmount", 0)) / 1e9  # lamports to SOL
+                            token_amount = float(data.get("tokenAmount", 0))
+                            is_buy = data.get("txType") == "buy"
+                            
+                            if sol_amount > 0 and token_amount > 0:
+                                # Price = SOL per token × SOL price in USD
+                                price_sol = sol_amount / token_amount
+                                price_usd = price_sol * sol_price_usd
+                                await price_callback(price_usd)
+                        except asyncio.TimeoutError:
+                            continue
+                        except Exception as e:
+                            logger.warning(f"[WS] PumpFun trade error: {e}")
+                            break
+            except Exception as e:
+                logger.warning(f"[WS] PumpFun WS error: {e}")
+                if not stop_event.is_set():
+                    await asyncio.sleep(2)
+
     async def stream_price_helius(self, pair_address: str, mint_address: str,
                                    price_callback, stop_event: asyncio.Event):
         """
