@@ -377,21 +377,41 @@ class SniperBot:
                     return
             
             # Bonding curve: Jupiter sudah bisa route, langsung build TokenData
-            # Tidak perlu DexScreener (token masih di bonding curve)
             import time as _time
             from scanner import TokenData
             
-            # Dapatkan price dari Jupiter quote
             sol_price = await self.trader.get_sol_price_usd()
             mcap_usd = market_cap_sol * sol_price
             
-            logger.info(f"[Bot] {name} bonding entry! mcap={market_cap_sol:.0f} SOL (${mcap_usd:,.0f})")
+            # Fetch actual price dari Jupiter (1 SOL → token)
+            actual_price_usd = 0.0
+            try:
+                worker = config.JUPITER_WORKER_URL
+                async with __import__("aiohttp").ClientSession() as _s:
+                    _url = (f"{worker}/swap/v1/quote"
+                            f"?inputMint=So11111111111111111111111111111111111111112"
+                            f"&outputMint={mint}&amount=1000000000&slippageBps=3000")
+                    async with _s.get(_url, timeout=__import__("aiohttp").ClientTimeout(total=5)) as _r:
+                        if _r.status == 200:
+                            _d = await _r.json()
+                            out_amount = int(_d.get("outAmount", 0))
+                            if out_amount > 0:
+                                # 1 SOL = out_amount tokens
+                                # price per token = sol_price / out_amount
+                                actual_price_usd = sol_price / out_amount
+            except:
+                actual_price_usd = mcap_usd / 1_000_000_000
+            
+            if actual_price_usd == 0:
+                actual_price_usd = mcap_usd / 1_000_000_000
+            
+            logger.info(f"[Bot] {name} bonding entry! mcap={market_cap_sol:.0f} SOL price=${actual_price_usd:.8f}")
             
             token_data = {
                 "baseToken": {"address": mint, "name": name, "symbol": token_info.get("symbol","?")},
-                "pairAddress": "",  # Bonding curve tidak punya pair address
+                "pairAddress": "",
                 "dexId": "pumpfun",
-                "priceUsd": str(mcap_usd / 1_000_000_000),  # Estimasi dari mcap
+                "priceUsd": str(actual_price_usd),  # Actual price dari Jupiter
                 "priceChange": {"m5": 0, "h1": 0},
                 "volume": {"m5": 0},
                 "txns": {"m5": {"buys": 10, "sells": 0}},
