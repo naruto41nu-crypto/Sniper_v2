@@ -164,12 +164,13 @@ class Trader:
                     out_amount = int(quote.get("outAmount", 0))
                     if out_amount <= 0:
                         return 0.0
-                    token_amount = out_amount / (10 ** 6)
-                    if token_amount <= 0:
-                        return 0.0
+                    # Gunakan out_amount raw (token units) tanpa asumsi desimal
+                    # price = SOL_input_USD / token_output_raw
                     sol_price = await self.get_sol_price_usd()
-                    usd_input = 0.01 * sol_price
-                    price_usd = usd_input / token_amount
+                    usd_input = (amount_lamports / 1e9) * sol_price  # SOL in USD
+                    price_usd = usd_input / out_amount  # price per raw token unit
+                    if price_usd <= 0:
+                        return 0.0
                     return price_usd
         except Exception as e:
             logger.debug(f"[Trader] get_token_price_usd_jupiter error: {e}")
