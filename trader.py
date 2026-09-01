@@ -25,10 +25,9 @@ class Trader:
         self._sol_price  = 0.0
         self._price_ts   = 0.0
         self._helius_idx = 0
-        self.active_keys = list(config.HELIUS_API_KEYS)  # List aktif, update otomatis
+        self.active_keys = list(config.HELIUS_API_KEYS)
 
     def _next_helius_key(self) -> str:
-        """Ambil active key Helius, rotate dari list yang masih aktif"""
         if not self.active_keys:
             logger.error("[Trader] No active Helius keys available!")
             return ""
@@ -37,12 +36,10 @@ class Trader:
         return key
 
     def update_active_keys(self, active_list: list):
-        """Update list active keys dari check_helius.py"""
         self.active_keys = active_list
         logger.info(f"[Trader] Updated active Helius keys: {len(self.active_keys)}/{len(config.HELIUS_API_KEYS)}")
 
     async def get_sol_price_usd(self) -> float:
-        """Ambil harga SOL dari Jupiter"""
         if time.time() - self._price_ts < 30 and self._sol_price > 0:
             return self._sol_price
         try:
@@ -67,12 +64,11 @@ class Trader:
                 async with s.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=5)) as r:
                     data = await r.json()
                     fee = int(data["result"]["priorityFeeEstimate"])
-                    return max(100000, min(fee, 1000000))  # Min 100k, max 1M lamports
+                    return max(100000, min(fee, 1000000))
         except Exception:
             return 100000
 
     async def get_tx_sol_change(self, tx_hash: str) -> float:
-        """Ambil perubahan SOL wallet dari TX on-chain"""
         try:
             key = self._next_helius_key()
             url = f"https://mainnet.helius-rpc.com/?api-key={key}"
@@ -101,7 +97,6 @@ class Trader:
             return 0.0
 
     async def get_sol_balance(self) -> float:
-        """Ambil saldo SOL dari wallet"""
         try:
             key = self._next_helius_key()
             if not key:
@@ -126,12 +121,10 @@ class Trader:
             return 0.0
 
     async def get_token_price_sol(self, token_address: str, token_balance: int) -> float:
-        """Ambil harga token dalam SOL via Jupiter quote"""
         try:
             if not token_balance or token_balance <= 0:
                 return 0.0
-            worker_url = config.JUPITER_WORKER_URL
-            SOL_MINT = "So11111111111111111111111111111111111111112"
+            worker_url = self._next_worker_url()
             url = (f"{worker_url}/swap/v1/quote"
                    f"?inputMint={token_address}"
                    f"&outputMint={SOL_MINT}"
@@ -146,19 +139,16 @@ class Trader:
                     if "error" in quote:
                         return 0.0
                     out_amount = int(quote.get("outAmount", 0))
-                    return out_amount / 1e9  # SOL
+                    return out_amount / 1e9
         except Exception as e:
             logger.debug(f"[Trader] get_token_price_sol error: {e}")
             return 0.0
 
-
     async def get_token_price_usd_jupiter(self, token_address: str) -> float:
-        """Ambil harga token USD via Jupiter quote (1 SOL = berapa token)"""
         try:
-            worker_url = config.JUPITER_WORKER_URL
+            worker_url = self._next_worker_url()
             SOL_MINT = "So11111111111111111111111111111111111111112"
-            # Quote 0.01 SOL → token
-            amount_lamports = 10_000_000  # 0.01 SOL
+            amount_lamports = 10_000_000
             url = (f"{worker_url}/swap/v1/quote"
                    f"?inputMint={SOL_MINT}"
                    f"&outputMint={token_address}"
@@ -174,22 +164,18 @@ class Trader:
                     out_amount = int(quote.get("outAmount", 0))
                     if out_amount <= 0:
                         return 0.0
-                    # Konversi decimals (pump.fun = 6 decimals)
                     token_amount = out_amount / (10 ** 6)
                     if token_amount <= 0:
                         return 0.0
-                    # Harga token dalam USD
                     sol_price = await self.get_sol_price_usd()
-                    usd_input = 0.01 * sol_price  # 0.01 SOL dalam USD
+                    usd_input = 0.01 * sol_price
                     price_usd = usd_input / token_amount
                     return price_usd
         except Exception as e:
             logger.debug(f"[Trader] get_token_price_usd_jupiter error: {e}")
             return 0.0
 
-
     async def check_volume_spike(self, token_address: str) -> tuple:
-        """Cek volume spike per menit via Helius - return (is_spike, ratio)"""
         try:
             import time
             from datetime import datetime
@@ -233,14 +219,9 @@ class Trader:
             logger.debug(f"[Trader] check_volume_spike error: {e}")
             return False, 0.0
 
-
     async def stream_price_pumpfun(self, mint_address: str,
                                      price_callback, stop_event: asyncio.Event,
                                      sol_price_usd: float = 107.0):
-        """
-        Stream harga real-time via PumpPortal WebSocket untuk bonding curve token.
-        Setiap ada trade → hitung price → callback.
-        """
         import websockets
         while not stop_event.is_set():
             try:
@@ -249,7 +230,6 @@ class Trader:
                     ping_interval=20,
                     ping_timeout=10,
                 ) as ws:
-                    # Subscribe ke trade events untuk token ini
                     await ws.send(json.dumps({
                         "method": "subscribeTokenTrade",
                         "keys": [mint_address]
@@ -261,14 +241,11 @@ class Trader:
                             msg = await asyncio.wait_for(ws.recv(), timeout=30)
                             data = json.loads(msg)
                             
-                            # Parse trade data
-                            sol_amount = float(data.get("solAmount", 0)) / 1e9  # lamports to SOL
+                            sol_amount = float(data.get("solAmount", 0)) / 1e9
                             token_amount = float(data.get("tokenAmount", 0))
                             is_buy = data.get("txType") == "buy"
                             
                             if sol_amount > 0 and token_amount > 0:
-                                # Kirim price dalam SOL (bukan USD)
-                                # on_price_update di bot.py akan convert ke USD
                                 price_sol = sol_amount / token_amount
                                 await price_callback(price_sol)
                         except asyncio.TimeoutError:
@@ -283,16 +260,6 @@ class Trader:
 
     async def stream_price_helius(self, pair_address: str, mint_address: str,
                                    price_callback, stop_event: asyncio.Event):
-        """
-        Stream harga real-time via Helius WebSocket logsSubscribe.
-        Setiap ada transaksi swap baru di pair → fetch price → callback.
-        
-        Args:
-            pair_address  : pool/pair address untuk subscribe
-            mint_address  : mint token untuk parse price
-            price_callback: async function(price: float) dipanggil setiap update
-            stop_event    : asyncio.Event, set untuk stop stream
-        """
         import websockets
         SOL_MINT = "So11111111111111111111111111111111111111112"
         WHITELIST = ("PUMP_AMM", "RAYDIUM", "PUMP_FUN", "JUPITER", "OKX_DEX_ROUTER")
@@ -310,7 +277,6 @@ class Trader:
                     ping_timeout=10,
                     close_timeout=5
                 ) as ws:
-                    # Subscribe ke logs yang mention pair address
                     await ws.send(json.dumps({
                         "jsonrpc": "2.0", "id": 1,
                         "method": "logsSubscribe",
@@ -335,7 +301,6 @@ class Trader:
                                     continue
                                 sig = msg["params"]["result"]["value"]["signature"]
                                 
-                                # Fetch tx via standard RPC (tidak kena rate limit enhanced API)
                                 await asyncio.sleep(0.3)
                                 async with s.post(rpc_url, json={
                                     "jsonrpc": "2.0", "id": 1,
@@ -349,11 +314,9 @@ class Trader:
                                     tx_raw = rpc_data.get("result")
                                     if not tx_raw:
                                         continue
-                                    # Convert ke format enhanced tx yang kompatibel
                                     meta = tx_raw.get("meta", {})
                                     pre_token  = meta.get("preTokenBalances", [])
                                     post_token = meta.get("postTokenBalances", [])
-                                    # Build tokenTransfers dari pre/post balances
                                     tt = []
                                     for pre in pre_token:
                                         post_match = next((p for p in post_token 
@@ -398,7 +361,6 @@ class Trader:
                                         await price_callback(price_sol)
                             
                             except asyncio.TimeoutError:
-                                # Tidak ada transaksi baru, normal
                                 continue
                             except Exception as e:
                                 logger.warning(f"[WS] Stream error: {e}")
@@ -411,15 +373,6 @@ class Trader:
 
     async def get_candles_from_helius(self, pair_address: str, mint_address: str,
                                         window_sec: int = 30, lookback_sec: int = 300) -> list:
-        """
-        Bangun candle OHLCV dari raw transaksi on-chain via Helius.
-        pair_address : pool/pair address (untuk getSignaturesForAddress)
-        mint_address : mint token yang ditrade (untuk identifikasi arah swap)
-        window_sec   : ukuran tiap candle dalam detik (default 30s)
-        lookback_sec : seberapa jauh ke belakang diambil (default 5 menit)
-        Return: list candle [{"t":, "o":, "h":, "l":, "c":, "v":, "buys":, "sells":}, ...]
-                urut dari LAMA ke BARU. List kosong kalau gagal/data tidak cukup.
-        """
         SOL_MINT = "So11111111111111111111111111111111111111112"
         try:
             key = self._next_helius_key()
@@ -430,16 +383,12 @@ class Trader:
             cutoff = now - lookback_sec
 
             async with aiohttp.ClientSession() as s:
-                # Paginasi time-based: terus fetch sampai tx terlama
-                # di batch sudah melewati cutoff, atau data habis.
-                # Adaptive: token sepi = 1 batch cukup, token ramai
-                # = beberapa batch, supaya window waktu selalu akurat.
                 all_sigs_data = []
                 before_sig = None
-                max_pages = 8  # safety net cegah loop tidak wajar
+                max_pages = 8
                 t_start = time.time()
                 for page in range(max_pages):
-                    if time.time() - t_start > 8:  # total timeout 8 detik
+                    if time.time() - t_start > 8:
                         break
                     params = {"limit": 1000}
                     if before_sig:
@@ -461,7 +410,7 @@ class Trader:
                         oldest_in_batch = batch[-1].get("blockTime", 0)
                         before_sig = batch[-1]["signature"]
                         if oldest_in_batch <= cutoff:
-                            break  # sudah cover seluruh window waktu
+                            break
 
                 sigs = [tx["signature"] for tx in all_sigs_data
                         if tx.get("blockTime", 0) > cutoff]
@@ -469,7 +418,6 @@ class Trader:
                     logger.info(f"[Helius] Tx terlalu sedikit dalam {lookback_sec}s: {len(sigs)} (dari {len(all_sigs_data)} signature di-scan)")
                     return []
 
-                # Batch fetch enhanced transactions (max 100 per batch di Helius)
                 enhanced_url = f"https://api-mainnet.helius-rpc.com/v0/transactions?api-key={key}"
                 trades = []
                 for i in range(0, len(sigs), 100):
@@ -498,18 +446,9 @@ class Trader:
             return []
 
     def _parse_swap_tx(self, tx: dict, pair_address: str, mint_address: str, sol_mint: str) -> dict:
-        """Parse 1 enhanced transaction jadi trade {ts, price, sol_amount, side} atau None"""
         try:
             if tx.get("type") != "SWAP":
                 return None
-            # Whitelist source yang strukturnya terbukti konsisten
-            # (SOL-based langsung, tokenTransfers reliable).
-            # JUPITER & OKX_DEX_ROUTER: aggregator yang tetap swap
-            # SOL<->token langsung untuk pool kecil (verified 100% SOL-based
-            # dari sampling 20 Jun 2026). Aggregator multi-hop sungguhan
-            # (DFLOW dengan token perantara, METEORA_DAMM_V2 yang
-            # tokenTransfers-nya kosong di Helius) tetap di-skip karena
-            # tidak reliable untuk diparse dengan heuristik sederhana ini.
             if tx.get("source") not in ("PUMP_AMM", "RAYDIUM", "PUMP_FUN",
                                           "JUPITER", "OKX_DEX_ROUTER"):
                 return None
@@ -520,7 +459,6 @@ class Trader:
             if not sol_transfers or not token_transfers:
                 return None
 
-            # Ambil transfer SOL dengan amount TERBESAR (skip fee kecil)
             sol_main = max(sol_transfers, key=lambda t: t.get("tokenAmount", 0))
             token_main = max(token_transfers, key=lambda t: t.get("tokenAmount", 0))
 
@@ -531,14 +469,12 @@ class Trader:
 
             price = sol_amount / token_amount
 
-            # Tentukan arah: kalau SOL masuk KE pair_address -> BUY (trader beli token)
-            #                kalau SOL keluar DARI pair_address -> SELL (trader jual token)
             if sol_main.get("toUserAccount") == pair_address:
                 side = "BUY"
             elif sol_main.get("fromUserAccount") == pair_address:
                 side = "SELL"
             else:
-                return None  # tidak bisa tentukan arah, skip
+                return None
 
             return {
                 "ts": tx.get("timestamp", 0),
@@ -550,7 +486,6 @@ class Trader:
             return None
 
     def _aggregate_candles(self, trades: list, window_sec: int) -> list:
-        """Agregasi list trade jadi candle OHLCV per window_sec"""
         if not trades:
             return []
         start_ts = trades[0]["ts"]
@@ -579,17 +514,11 @@ class Trader:
         return candles
 
     async def analyze_candle_pattern(self, candles: list) -> dict:
-        """
-        Analisa pattern dari candle generic (format dict {t,o,h,l,c,v,buys,sells}).
-        Logic SAMA dengan get_ohlcv_analysis() lama (GeckoTerminal), supaya
-        kriteria deteksi tetap konsisten - hanya sumber candle yang beda.
-        """
         if len(candles) < 3:
             return {"ok": False, "reason": "Candle tidak cukup - skip untuk keamanan"}
 
-        recent = candles[-3:][::-1]  # index 0 = terbaru (samakan urutan dgn versi lama)
+        recent = candles[-3:][::-1]
 
-        # 1. Sell ratio dari trade count
         total_buys = sum(c.get("buys", 0) for c in recent)
         total_sells = sum(c.get("sells", 0) for c in recent)
         total = total_buys + total_sells
@@ -598,7 +527,6 @@ class Trader:
             if sell_ratio > 0.6:
                 return {"ok": False, "reason": f"Sell ratio tinggi: {sell_ratio:.0%} ({total_sells}S/{total_buys}B)"}
 
-        # 2. Upper wick check (candle terbaru = idx0)
         last = recent[0]
         if last["c"] > 0:
             upper_wick = (last["h"] - last["c"]) / last["c"] * 100
@@ -610,7 +538,6 @@ class Trader:
             color = "RED" if c["c"] < c["o"] else "GRN"
             logger.info(f"[Helius-OHLCV] idx{i} vol={c['v']:.4f} chg={chg:+.1f}% {color}")
 
-        # 3. Consecutive red candles (2 candle terbaru)
         red_count = 0
         for c in recent[:2]:
             if c["o"] > 0 and c["c"] < c["o"]:
@@ -618,7 +545,6 @@ class Trader:
         if red_count >= 2:
             return {"ok": False, "reason": f"{red_count} candle merah berturut"}
 
-        # 4. Red candle + volume spike
         for i in range(len(recent) - 1):
             curr, prev = recent[i], recent[i + 1]
             is_red = curr["c"] < curr["o"]
@@ -630,10 +556,8 @@ class Trader:
         return {"ok": True, "reason": "OHLCV OK (Helius)"}
 
     async def get_ohlcv_analysis(self, token_address: str) -> dict:
-        """Ambil OHLCV dari GeckoTerminal dan analisa pattern"""
         try:
             async with aiohttp.ClientSession() as s:
-                # Cari pool address
                 pool_url = f"https://api.geckoterminal.com/api/v2/networks/solana/tokens/{token_address}/pools?limit=3"
                 async with s.get(pool_url, headers={"Accept": "application/json"}, timeout=aiohttp.ClientTimeout(total=5)) as r:
                     if r.status != 200:
@@ -643,7 +567,6 @@ class Trader:
                     if not pools:
                         return {"ok": False, "reason": "Pool tidak ditemukan - skip untuk keamanan"}
                     
-                    # Pilih pool pumpswap/pump-fun
                     pool_id = None
                     for p in pools:
                         dex = p.get("relationships", {}).get("dex", {}).get("data", {}).get("id", "")
@@ -654,7 +577,6 @@ class Trader:
                     if not pool_id:
                         pool_id = pools[0]["id"].replace("solana_", "")
                 
-                # Ambil pool data + OHLCV paralel
                 pool_data_url = f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool_id}"
                 ohlcv_url = f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool_id}/ohlcv/minute?limit=6&currency=usd"
                 
@@ -664,7 +586,6 @@ class Trader:
                     return_exceptions=True
                 )
                 
-                # Sell ratio check dari pool data
                 if isinstance(pool_resp, Exception) or pool_resp.status != 200:
                     return {"ok": False, "reason": "GeckoTerminal pool data unavailable - skip untuk keamanan"}
                 if True:
@@ -679,7 +600,6 @@ class Trader:
                         if sell_ratio > 0.6:
                             return {"ok": False, "reason": f"Sell ratio tinggi: {sell_ratio:.0%} ({sells_m5}S/{buys_m5}B)"}
                 
-                # OHLCV analysis
                 if isinstance(ohlcv_resp, Exception) or ohlcv_resp.status != 200:
                     return {"ok": False, "reason": "GeckoTerminal OHLCV unavailable - skip untuk keamanan"}
                     
@@ -689,9 +609,8 @@ class Trader:
                 if len(candles) < 3:
                     return {"ok": False, "reason": "Candle tidak cukup - skip untuk keamanan"}
                 
-                recent = candles[:3]  # Index 0 = terbaru di GeckoTerminal
+                recent = candles[:3]
                 
-                # 1. Upper wick check (candle terbaru = idx0)
                 last = recent[0]
                 o, h, l, c, v = last[1], last[2], last[3], last[4], last[5]
                 if c > 0:
@@ -699,7 +618,6 @@ class Trader:
                     if upper_wick > 10:
                         return {"ok": False, "reason": f"Upper wick terlalu besar: {upper_wick:.1f}%"}
                 
-                # Log semua candle untuk debug
                 for i, c in enumerate(recent):
                     from datetime import datetime
                     t = datetime.fromtimestamp(c[0]).strftime("%H:%M")
@@ -708,7 +626,6 @@ class Trader:
                     color = "RED" if cl < o else "GRN"
                     logger.info(f"[OHLCV] idx{i} {t} vol=${v:.2f} chg={chg:+.1f}% {color}")
                 
-                # 2. Consecutive red candles (2 candle terbaru = idx0 & idx1)
                 red_count = 0
                 for candle in recent[:2]:
                     o2, c2 = candle[1], candle[4]
@@ -717,7 +634,6 @@ class Trader:
                 if red_count >= 2:
                     return {"ok": False, "reason": f"{red_count} candle merah berturut"}
                 
-                # 3. Red candle + volume spike (Yenji pattern)
                 for i in range(len(recent) - 1):
                     curr = recent[i]
                     prev = recent[i + 1]
@@ -727,9 +643,8 @@ class Trader:
                     if is_red and prev_vol > 0 and curr_vol > prev_vol * 3:
                         return {"ok": False, "reason": f"Red candle + volume spike {curr_vol/prev_vol:.1f}x (sell pressure tinggi)"}
                 
-                # 3. Volume declining
                 vols = [c[5] for c in recent]
-                if vols[-1] > 0 and vols[0] < vols[-1] * 0.3:  # Volume terbaru < 30% volume lama = declining
+                if vols[-1] > 0 and vols[0] < vols[-1] * 0.3:
                     return {"ok": False, "reason": f"Volume turun drastis"}
                 
 
@@ -740,7 +655,6 @@ class Trader:
             return {"ok": False, "reason": "OHLCV error - skip untuk keamanan"}
 
     async def get_token_balance(self, token_address: str) -> int:
-        """Ambil saldo token (dalam units)"""
         try:
             key = self._next_helius_key()
             url = f"https://mainnet.helius-rpc.com/?api-key={key}"
@@ -770,7 +684,6 @@ class Trader:
             return 0
 
     def _sign_transaction(self, tx_bytes: bytes) -> str:
-        """Sign transaksi dengan keypair wallet"""
         try:
             logger.info(f"[Trader] Signing TX with keypair: {str(self._keypair.pubkey())}")
             tx = VersionedTransaction.from_bytes(tx_bytes)
@@ -783,7 +696,6 @@ class Trader:
             return ""
 
     async def _get_transaction_status(self, tx_hash: str) -> Optional[dict]:
-        """Get transaction status from Helius."""
         key = self._next_helius_key()
         if not key:
             logger.error("[Trader] No Helius key available for transaction status")
@@ -801,7 +713,6 @@ class Trader:
                 return data.get("result", {}).get("value", [None])[0]
 
     async def _get_transaction_details(self, tx_hash: str) -> Optional[dict]:
-        """Get transaction details from Helius as fallback."""
         key = self._next_helius_key()
         if not key:
             logger.error("[Trader] No Helius key available for transaction details")
@@ -819,7 +730,6 @@ class Trader:
                 return data.get("result")
 
     async def _confirm_transaction(self, tx_hash: str, max_attempts: int = 10, interval: float = 3.0) -> bool:
-        """Confirm transaction status on Solana via Helius."""
         try:
             for attempt in range(max_attempts):
                 status = await self._get_transaction_status(tx_hash)
@@ -854,18 +764,15 @@ class Trader:
             return False
 
     async def _send_via_jito(self, signed_b64: str) -> Optional[str]:
-        """Kirim TX via Jito bundle dengan tip"""
         try:
             from solders.pubkey import Pubkey
             from solders.system_program import transfer, TransferParams
             from solders.message import MessageV0
             from solders.transaction import VersionedTransaction
             from solders.hash import Hash
-            # Jito tip accounts (pilih salah satu)
             JITO_TIP = Pubkey.from_string("96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5")
-            TIP_LAMPORTS = 10000  # 0.00001 SOL
+            TIP_LAMPORTS = 10000
             owner = self._keypair.pubkey()
-            # Get blockhash
             key = self._next_helius_key()
             url = f"https://mainnet.helius-rpc.com/?api-key={key}"
             async with aiohttp.ClientSession() as s:
@@ -873,12 +780,10 @@ class Trader:
                 async with s.post(url, json=bh_payload, timeout=aiohttp.ClientTimeout(total=5)) as r:
                     bh = await r.json()
                     blockhash = Hash.from_string(bh["result"]["value"]["blockhash"])
-            # Buat tip TX
             tip_ix = transfer(TransferParams(from_pubkey=owner, to_pubkey=JITO_TIP, lamports=TIP_LAMPORTS))
             tip_msg = MessageV0.try_compile(owner, [tip_ix], [], blockhash)
             tip_tx = VersionedTransaction(tip_msg, [self._keypair])
             tip_b64 = base64.b64encode(bytes(tip_tx)).decode()
-            # Kirim bundle: [main TX, tip TX]
             jito_url = "https://mainnet.block-engine.jito.wtf/api/v1/bundles"
             payload = {
                 "jsonrpc": "2.0", "id": 1,
@@ -899,7 +804,6 @@ class Trader:
             return None
 
     async def _send_to_rpc(self, session: aiohttp.ClientSession, url: str, payload: dict) -> Optional[str]:
-        """Kirim TX ke satu RPC"""
         try:
             async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=10)) as r:
                 data = await r.json()
@@ -911,7 +815,11 @@ class Trader:
             return None
 
     async def _send_transaction(self, signed_b64: str) -> Optional[str]:
-        """Kirim TX ke multiple RPC sekaligus, lalu verifikasi konfirmasi on-chain"""
+        from solders.transaction import VersionedTransaction
+        tx_bytes = base64.b64decode(signed_b64)
+        tx = VersionedTransaction.from_bytes(tx_bytes)
+        tx_sig = str(tx.signatures[0])
+
         rpcs = [
             f"https://mainnet.helius-rpc.com/?api-key={self._next_helius_key()}",
             f"https://mainnet.helius-rpc.com/?api-key={self._next_helius_key()}",
@@ -927,63 +835,33 @@ class Trader:
                 "preflightCommitment": "confirmed"
             }]
         }
+
+        asyncio.create_task(self._send_via_jito(signed_b64))
+
         async with aiohttp.ClientSession() as s:
-            results = await asyncio.gather(
-                self._send_via_jito(signed_b64),
-                *[self._send_to_rpc(s, url, payload) for url in rpcs],
-                return_exceptions=True
-            )
-        tx_hash = None
-        for r in results:
-            if isinstance(r, str) and r:
-                tx_hash = r
-                break
-        if not tx_hash:
-            logger.error("[Trader] Semua RPC gagal submit TX")
-            return None
-        logger.info(f"[Trader] TX submitted: {tx_hash[:20]}, menunggu konfirmasi...")
-        confirmed = await self._confirm_transaction(tx_hash)
+            sent = False
+            for url in rpcs:
+                result = await self._send_to_rpc(s, url, payload)
+                if result and result == tx_sig:
+                    sent = True
+                    logger.info(f"[Trader] TX submitted: {tx_sig[:20]}")
+                    break
+            if not sent:
+                logger.error("[Trader] Semua RPC gagal submit TX")
+                return None
+
+        confirmed = await self._confirm_transaction(tx_sig)
         if confirmed:
-            logger.info(f"[Trader] TX confirmed: {tx_hash[:20]}")
-            return tx_hash
-        logger.warning(f"[Trader] TX TIDAK confirmed (kemungkinan expired/dropped): {tx_hash[:20]}")
+            logger.info(f"[Trader] TX confirmed: {tx_sig[:20]}")
+            return tx_sig
+        logger.warning(f"[Trader] TX TIDAK confirmed: {tx_sig[:20]}")
         return None
 
-    async def _confirm_transaction(self, tx_hash: str, max_wait_seconds: int = 40, poll_interval: int = 2) -> bool:
-        """Poll getSignatureStatuses sampai TX confirmed/finalized atau timeout"""
-        url = f"https://mainnet.helius-rpc.com/?api-key={self._next_helius_key()}"
-        payload = {
-            "jsonrpc": "2.0", "id": 1,
-            "method": "getSignatureStatuses",
-            "params": [[tx_hash], {"searchTransactionHistory": True}]
-        }
-        elapsed = 0
-        async with aiohttp.ClientSession() as s:
-            while elapsed < max_wait_seconds:
-                try:
-                    async with s.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=5)) as r:
-                        data = await r.json()
-                        value = data.get("result", {}).get("value", [None])[0]
-                        if value:
-                            if value.get("err"):
-                                logger.warning(f"[Trader] TX error on-chain: {value['err']}")
-                                return False
-                            status = value.get("confirmationStatus")
-                            if status in ("confirmed", "finalized"):
-                                return True
-                except Exception as e:
-                    logger.warning(f"[Trader] Confirm check error: {e}")
-                await asyncio.sleep(poll_interval)
-                elapsed += poll_interval
-        return False
-
     async def buy_token(self, token_address: str, amount_sol: float) -> Tuple[Optional[str], bool]:
-        """Beli token via Pump.fun API - DISABLED, now using Jupiter"""
         logger.info(f"[Buy] Pump.fun DISABLED for {token_address[:8]}, using Jupiter instead")
         return None, False
 
     async def _close_token_account(self, token_address: str):
-        """Close token account setelah sell untuk reclaim SOL"""
         try:
             from solders.pubkey import Pubkey
             from solders.instruction import Instruction, AccountMeta
@@ -994,7 +872,6 @@ class Trader:
             owner = self._keypair.pubkey()
             key = self._next_helius_key()
             url = f"https://mainnet.helius-rpc.com/?api-key={key}"
-            # Ambil token account address dari chain
             async with aiohttp.ClientSession() as s:
                 payload = {"jsonrpc":"2.0","id":1,"method":"getTokenAccountsByOwner",
                     "params":[str(owner),{"mint":token_address},{"encoding":"jsonParsed"}]}
@@ -1006,15 +883,13 @@ class Trader:
                 for acc in accounts:
                     amount = int(acc["account"]["data"]["parsed"]["info"]["tokenAmount"]["amount"])
                     if amount > 0:
-                        continue  # Masih ada token, skip
+                        continue
                     token_acct = Pubkey.from_string(acc["pubkey"])
-                    # Get blockhash
                     async with aiohttp.ClientSession() as s:
                         bh_payload = {"jsonrpc":"2.0","id":1,"method":"getLatestBlockhash","params":[{"commitment":"confirmed"}]}
                         async with s.post(url, json=bh_payload, timeout=aiohttp.ClientTimeout(total=5)) as r:
                             bh = await r.json()
                             blockhash = Hash.from_string(bh["result"]["value"]["blockhash"])
-                    # CloseAccount instruction (opcode 9)
                     close_ix = Instruction(
                         program_id=TOKEN_PROGRAM,
                         accounts=[
@@ -1036,9 +911,7 @@ class Trader:
             logger.error(f"[Reclaim] Error: {e}")
 
     async def sell_token_helius(self, token_address: str) -> Tuple[Optional[str], bool]:
-        """Jual token via Jupiter quote + kirim TX via Jito + Helius RPC"""
         try:
-            # Ambil balance token
             token_balance = None
             for attempt in range(3):
                 token_balance = await self.get_token_balance(token_address)
@@ -1053,9 +926,8 @@ class Trader:
 
             logger.info(f"[SellHelius] Jupiter quote: {token_address[:8]} | {token_balance} units")
             
-            worker_url = config.JUPITER_WORKER_URL
+            worker_url = self._next_worker_url()
             async with aiohttp.ClientSession() as s:
-                # Get quote dari Jupiter
                 quote_url = (
                     f"{worker_url}/swap/v1/quote"
                     f"?inputMint={token_address}"
@@ -1064,7 +936,6 @@ class Trader:
                     f"&slippageBps={config.SELL_SLIPPAGE_BPS}"
                     f""
                 )
-                # Quote dengan retry
                 quote = None
                 for _q in range(3):
                     async with s.get(quote_url, timeout=aiohttp.ClientTimeout(total=10)) as r:
@@ -1078,7 +949,6 @@ class Trader:
                 if not quote:
                     raise Exception("Quote gagal setelah 3x retry")
 
-                # Swap payload TANPA prioritizationFee (minimal fee)
                 swap_payload = {
                     "quoteResponse": quote,
                     "userPublicKey": self.wallet_pubkey,
@@ -1087,7 +957,6 @@ class Trader:
                         "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 100000, "priorityLevel": "high"}},
                 }
                 
-                # Swap dengan retry cepat (2s/4s/6s) khusus transient error (429, dll)
                 swap_data = None
                 for _s in range(3):
                     async with s.post(
@@ -1110,7 +979,6 @@ class Trader:
                 if not signed_tx:
                     raise Exception("No swapTransaction in response")
 
-                # Decode dan re-sign TX
                 import base64
                 from solders.transaction import VersionedTransaction
                 tx_bytes = base64.b64decode(signed_tx)
@@ -1118,7 +986,6 @@ class Trader:
                 signed_tx_obj = VersionedTransaction(tx.message, [self._keypair])
                 signed_b64 = base64.b64encode(bytes(signed_tx_obj)).decode()
 
-                # Kirim via Jito + Helius RPC
                 tx_hash = await self._send_transaction(signed_b64)
                 
                 if tx_hash:
@@ -1133,11 +1000,9 @@ class Trader:
             return None, False
 
     async def sell_token_jupiter(self, token_address: str) -> Tuple[Optional[str], bool]:
-        """Jual token via Jupiter (Cloudflare Worker relay)"""
         try:
-            # Ambil saldo token (dengan retry jika gagal)
             token_balance = None
-            for attempt in range(3):  # 3 kali retry
+            for attempt in range(3):
                 token_balance = await self.get_token_balance(token_address)
                 if token_balance and token_balance > 0:
                     break
@@ -1151,10 +1016,9 @@ class Trader:
 
             logger.info(f"[Sell] Jupiter: {token_address[:8]} | {token_balance} units")
 
-            worker_url = config.JUPITER_WORKER_URL
+            worker_url = self._next_worker_url()
 
             async with aiohttp.ClientSession() as s:
-                # Quote dengan retry
                 async def get_sell_quote():
                     quote_url = (
                         f"{worker_url}/swap/v1/quote"
@@ -1173,7 +1037,6 @@ class Trader:
 
                 quote = await self._retry_with_backoff(get_sell_quote, max_retries=3, base_delay=1.0)
 
-                # Swap dengan retry
                 async def create_sell_swap():
                     swap_payload = {
                         "quoteResponse":            quote,
@@ -1208,7 +1071,6 @@ class Trader:
             tx_hash = await self._send_transaction(signed_b64)
             if tx_hash:
                 logger.info(f"[Sell] ✅ Jupiter {token_address[:8]} | TX: {tx_hash}")
-                # Loop cek balance tiap 3 detik max 5x
                 for _check in range(5):
                     await asyncio.sleep(3)
                     _bal = await self.get_token_balance(token_address)
@@ -1216,7 +1078,6 @@ class Trader:
                         logger.info(f"[Sell] ✅  Balance=0 confirmed: {token_address[:8]}")
                         await self._close_token_account(token_address)
                         return tx_hash, True
-                # Verifikasi double check: sol_change>0 ATAU balance=0
                 remaining, sol_chg = await asyncio.gather(
                     self.get_token_balance(token_address),
                     self.get_tx_sol_change(tx_hash),
@@ -1240,11 +1101,9 @@ class Trader:
             return None, False
 
     async def _validate_token_tradable(self, token_address: str) -> bool:
-        """Validasi apakah token bisa diperdagangkan di Jupiter"""
         try:
-            worker_url = config.JUPITER_WORKER_URL
-            # Test dengan amount kecil (0.001 SOL)
-            test_amount = 1000000  # 0.001 SOL in lamports
+            worker_url = self._next_worker_url()
+            test_amount = 1000000
 
             async with aiohttp.ClientSession() as s:
                 quote_url = (
@@ -1265,7 +1124,6 @@ class Trader:
                             else:
                                 logger.warning(f"[Validation] Jupiter quote error for {token_address[:8]}: {quote['error']}")
                                 return False
-                        # Check if we got a valid quote
                         if "outAmount" in quote and quote.get("outAmount", "0") != "0":
                             logger.info(f"[Validation] ✅ Token {token_address[:8]} is tradable on Jupiter")
                             return True
@@ -1280,128 +1138,211 @@ class Trader:
             return False
 
     async def _retry_with_backoff(self, func, *args, max_retries=3, base_delay=1.0, **kwargs):
-        """Retry function dengan exponential backoff"""
         for attempt in range(max_retries):
             try:
                 return await func(*args, **kwargs)
             except Exception as e:
-                if attempt == max_retries - 1:  # Last attempt
+                if attempt == max_retries - 1:
                     raise e
 
-                delay = base_delay * (2 ** attempt)  # Exponential backoff
+                delay = base_delay * (2 ** attempt)
                 logger.warning(f"[Retry] Attempt {attempt + 1} failed: {e}. Retrying in {delay:.1f}s...")
                 await asyncio.sleep(delay)
 
-        return None  # Should not reach here
+        return None
 
-
-    async def simulate_sell(self, mint_address: str, token_amount: int) -> tuple[bool, str]:
+    # ===================== PERBAIKAN DI SINI =====================
+    async def simulate_sell(self, mint_address: str, token_amount: int, max_retries: int = 3) -> tuple[bool, str]:
         """
         Simulasi sell token via Jupiter sebelum actual buy.
+        Mencoba ulang jika mendapat HTTP 429 / 422 / 500.
         Return: (success, reason)
         """
-        try:
-            key = self._next_helius_key()
-            worker_url = config.JUPITER_WORKER_URL
-            SOL_MINT = "So11111111111111111111111111111111111111112"
-            
-            async with aiohttp.ClientSession() as s:
-                # Get quote: token → SOL
-                quote_url = (
-                    f"{worker_url}/swap/v1/quote"
-                    f"?inputMint={mint_address}"
-                    f"&outputMint={SOL_MINT}"
-                    f"&amount={token_amount}"
-                    f"&slippageBps=5000"
-                )
-                async with s.get(quote_url, timeout=aiohttp.ClientTimeout(total=5)) as r:
-                    if r.status != 200:
-                        return False, f"Quote HTTP {r.status}"
-                    quote = await r.json()
-                    if "error" in quote:
-                        return False, f"Quote error: {quote['error']}"
-                    
-                    out_lamports = int(quote.get("outAmount", 0))
-                    if out_lamports < 1000:  # < 0.000001 SOL output
-                        return False, f"Output terlalu kecil: {out_lamports} lamports"
+        for attempt in range(max_retries):
+            try:
+                key = self._next_helius_key()
+                worker_url = self._next_worker_url()
+                SOL_MINT = "So11111111111111111111111111111111111111112"
                 
-                # Build swap transaction
-                swap_payload = {
-                    "quoteResponse"           : quote,
-                    "userPublicKey"           : self.wallet_pubkey,
-                    "wrapAndUnwrapSol"        : True,
-                    "dynamicComputeUnitLimit" : True,
-                    "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 10000, "priorityLevel": "low"}},
-                }
-                async with s.post(
-                    f"{worker_url}/swap/v1/swap",
-                    json=swap_payload,
-                    timeout=aiohttp.ClientTimeout(total=8)
-                ) as r:
-                    if r.status != 200:
-                        return False, f"Swap build HTTP {r.status}"
-                    data = await r.json()
-                    if "error" in data:
-                        return False, f"Swap build error: {data['error']}"
-                    tx_b64 = data.get("swapTransaction")
-                    if not tx_b64:
-                        return False, "No swap transaction returned"
-                
-                # Simulate via Helius RPC
-                rpc_url = f"https://mainnet.helius-rpc.com/?api-key={key}"
-                async with s.post(rpc_url, json={
-                    "jsonrpc": "2.0", "id": 1,
-                    "method": "simulateTransaction",
-                    "params": [tx_b64, {
-                        "encoding"              : "base64",
-                        "sigVerify"             : False,
-                        "replaceRecentBlockhash": True,
-                        "commitment"            : "processed",
-                    }]
-                }, timeout=aiohttp.ClientTimeout(total=8)) as r:
-                    sim_data = await r.json()
-                    result = sim_data.get("result", {}).get("value", {})
-                    err = result.get("err")
-                    if err:
-                        return False, f"Simulasi gagal: {err}"
+                async with aiohttp.ClientSession() as s:
+                    # Get quote: token → SOL
+                    quote_url = (
+                        f"{worker_url}/swap/v1/quote"
+                        f"?inputMint={mint_address}"
+                        f"&outputMint={SOL_MINT}"
+                        f"&amount={token_amount}"
+                        f"&slippageBps=5000"
+                    )
+                    async with s.get(quote_url, timeout=aiohttp.ClientTimeout(total=8)) as r:
+                        if r.status == 429:
+                            if attempt < max_retries - 1:
+                                delay = 1.0 * (attempt + 1)
+                                logger.warning(f"[Simulate] HTTP 429 rate limit, retry in {delay:.1f}s (attempt {attempt+1}/{max_retries})")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Rate limit setelah {max_retries} percobaan"
+                        if r.status == 422:
+                            if attempt < max_retries - 1:
+                                delay = 0.5 * (attempt + 1)
+                                logger.warning(f"[Simulate] HTTP 422, retry in {delay:.1f}s (attempt {attempt+1}/{max_retries})")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Jupiter tidak bisa proses setelah {max_retries} percobaan"
+                        if r.status != 200:
+                            if attempt < max_retries - 1:
+                                delay = 1.0 * (attempt + 1)
+                                logger.warning(f"[Simulate] HTTP {r.status}, retry in {delay:.1f}s (attempt {attempt+1}/{max_retries})")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Quote HTTP {r.status} setelah {max_retries} percobaan"
+                        quote = await r.json()
+                        if "error" in quote:
+                            if attempt < max_retries - 1:
+                                delay = 0.5 * (attempt + 1)
+                                logger.warning(f"[Simulate] Quote error: {quote['error']}, retry in {delay:.1f}s")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Quote error: {quote['error']}"
+                        
+                        out_lamports = int(quote.get("outAmount", 0))
+                        if out_lamports < 1000:
+                            return False, f"Output terlalu kecil: {out_lamports} lamports"
                     
-                    logs = result.get("logs", [])
-                    # Cek apakah ada error di logs
-                    for log in logs:
-                        if "failed" in log.lower() or "error" in log.lower():
-                            return False, f"Simulasi log error: {log[:80]}"
+                    # Build swap transaction
+                    swap_payload = {
+                        "quoteResponse"           : quote,
+                        "userPublicKey"           : self.wallet_pubkey,
+                        "wrapAndUnwrapSol"        : True,
+                        "dynamicComputeUnitLimit" : True,
+                        "prioritizationFeeLamports": {"priorityLevelWithMaxLamports": {"maxLamports": 10000, "priorityLevel": "low"}},
+                    }
+                    async with s.post(
+                        f"{worker_url}/swap/v1/swap",
+                        json=swap_payload,
+                        timeout=aiohttp.ClientTimeout(total=8)
+                    ) as r:
+                        if r.status == 429:
+                            if attempt < max_retries - 1:
+                                delay = 1.0 * (attempt + 1)
+                                logger.warning(f"[Simulate] Swap build HTTP 429, retry in {delay:.1f}s")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Swap build HTTP 429 setelah {max_retries} percobaan"
+                        if r.status == 422:
+                            if attempt < max_retries - 1:
+                                delay = 0.5 * (attempt + 1)
+                                logger.warning(f"[Simulate] Swap build HTTP 422, retry in {delay:.1f}s")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Swap build HTTP 422 setelah {max_retries} percobaan"
+                        if r.status != 200:
+                            if attempt < max_retries - 1:
+                                delay = 1.0 * (attempt + 1)
+                                logger.warning(f"[Simulate] Swap build HTTP {r.status}, retry in {delay:.1f}s")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Swap build HTTP {r.status} setelah {max_retries} percobaan"
+                        data = await r.json()
+                        if "error" in data:
+                            if attempt < max_retries - 1:
+                                delay = 0.5 * (attempt + 1)
+                                logger.warning(f"[Simulate] Swap build error: {data['error']}, retry...")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Swap build error: {data['error']}"
+                        tx_b64 = data.get("swapTransaction")
+                        if not tx_b64:
+                            return False, "No swap transaction returned"
                     
-                    return True, "Simulasi sell berhasil"
-                    
-        except asyncio.TimeoutError:
-            return False, "Timeout saat simulasi sell"
-        except Exception as e:
-            return False, f"Error simulasi: {e}"
+                    # Simulate via Helius RPC
+                    rpc_url = f"https://mainnet.helius-rpc.com/?api-key={key}"
+                    async with s.post(rpc_url, json={
+                        "jsonrpc": "2.0", "id": 1,
+                        "method": "simulateTransaction",
+                        "params": [tx_b64, {
+                            "encoding"              : "base64",
+                            "sigVerify"             : False,
+                            "replaceRecentBlockhash": True,
+                            "commitment"            : "processed",
+                        }]
+                    }, timeout=aiohttp.ClientTimeout(total=8)) as r:
+                        if r.status == 429:
+                            if attempt < max_retries - 1:
+                                delay = 1.0 * (attempt + 1)
+                                logger.warning(f"[Simulate] Simulate HTTP 429, retry in {delay:.1f}s")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Simulate HTTP 429 setelah {max_retries} percobaan"
+                        if r.status != 200:
+                            if attempt < max_retries - 1:
+                                delay = 1.0 * (attempt + 1)
+                                logger.warning(f"[Simulate] Simulate HTTP {r.status}, retry in {delay:.1f}s")
+                                await asyncio.sleep(delay)
+                                continue
+                            else:
+                                return False, f"Simulate HTTP {r.status} setelah {max_retries} percobaan"
+                        sim_data = await r.json()
+                        result = sim_data.get("result", {}).get("value", {})
+                        err = result.get("err")
+                        if err:
+                            return False, f"Simulasi gagal: {err}"
+                        
+                        logs = result.get("logs", [])
+                        for log in logs:
+                            if "failed" in log.lower() or "error" in log.lower():
+                                return False, f"Simulasi log error: {log[:80]}"
+                        
+                        return True, "Simulasi sell berhasil"
+                        
+            except asyncio.TimeoutError:
+                if attempt < max_retries - 1:
+                    delay = 1.0 * (attempt + 1)
+                    logger.warning(f"[Simulate] Timeout, retry in {delay:.1f}s (attempt {attempt+1}/{max_retries})")
+                    await asyncio.sleep(delay)
+                    continue
+                else:
+                    return False, f"Timeout setelah {max_retries} percobaan"
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    delay = 1.0 * (attempt + 1)
+                    logger.warning(f"[Simulate] Exception: {e}, retry in {delay:.1f}s")
+                    await asyncio.sleep(delay)
+                    continue
+                else:
+                    return False, f"Error setelah {max_retries} percobaan: {e}"
+
+        return False, f"Gagal setelah {max_retries} percobaan"
 
     async def buy_token_jupiter(self, token_address: str, amount_sol: float) -> Tuple[Optional[str], bool]:
-        """Beli token via Jupiter dengan validasi dan retry mechanism"""
         try:
-            # Step 1: Validasi token tradable
             logger.info(f"[Buy] Validating token tradability: {token_address[:8]}")
             is_tradable = await self._validate_token_tradable(token_address)
             if not is_tradable:
                 logger.error(f"[Buy] Token {token_address[:8]} is not tradable on Jupiter")
                 return None, False
 
-            amount_lamports = int(amount_sol * 1_000_000_000)  # SOL to lamports
+            amount_lamports = int(amount_sol * 1_000_000_000)
             logger.info(f"[Buy] Jupiter: {token_address[:8]} | {amount_sol} SOL")
 
-            worker_url = config.JUPITER_WORKER_URL
+            worker_url = self._next_worker_url()
 
             async with aiohttp.ClientSession() as s:
-                # Step 2: Get quote dengan retry
                 async def get_quote():
                     quote_url = (
                         f"{worker_url}/swap/v1/quote"
                         f"?inputMint={SOL_MINT}"
                         f"&outputMint={token_address}"
                         f"&amount={amount_lamports}"
-                        f"&slippageBps={config.SELL_SLIPPAGE_BPS}"  # 10% slippage"
+                        f"&slippageBps={config.SELL_SLIPPAGE_BPS}"
                     )
                     async with s.get(quote_url, timeout=aiohttp.ClientTimeout(total=10)) as r:
                         if r.status != 200:
@@ -1413,7 +1354,6 @@ class Trader:
 
                 quote = await self._retry_with_backoff(get_quote, max_retries=3, base_delay=1.0)
 
-                # Step 3: Create swap transaction dengan retry
                 async def create_swap():
                     swap_payload = {
                         "quoteResponse":            quote,
@@ -1445,7 +1385,6 @@ class Trader:
             if not signed_b64:
                 return None, False
 
-            # Kirim via Jito + Helius RPC
             tx_hash = await self._send_transaction(signed_b64)
             if tx_hash:
                 logger.info(f"[Buy] ✅ Jupiter {token_address[:8]} | {amount_sol} SOL | TX: {tx_hash}")
