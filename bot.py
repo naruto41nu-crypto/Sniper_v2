@@ -460,6 +460,17 @@ class SniperBot:
             f"age={token.age_sec:.0f}s"
         )
 
+        # Validasi harga token > 0
+        if token.price_usd <= 0:
+            logger.warning(f"[Bot] {token.name} price_usd = 0, mencoba dari Jupiter...")
+            jup_price = await self.trader.get_token_price_usd_jupiter(token.address)
+            if jup_price and jup_price > 0:
+                token.price_usd = jup_price
+                logger.info(f"[Bot] {token.name} price dari Jupiter: ${jup_price:.12f}")
+            else:
+                logger.warning(f"[Bot] {token.name} SKIP - tidak bisa mendapatkan harga valid")
+                return
+
         # Safety check + candle pattern check (berlaku di semua mode)
         try:
             is_boost_tok = getattr(token, "use_boost_safety", False)
@@ -510,7 +521,7 @@ class SniperBot:
             sol_balance = self._virtual_balance_sol
         else:
             sol_balance = await self.trader.get_sol_balance()
-        entry_sol = sol_balance * 0.5  # 50% modal per trade
+        entry_sol = sol_balance * 0.1  # 10% modal per trade
         max_entry_from_liquidity = (token.liquidity_usd * 0.01) / sol_price
         entry_sol = min(entry_sol, max_entry_from_liquidity)
         entry_usd = entry_sol * sol_price
@@ -557,21 +568,19 @@ class SniperBot:
             self._virtual_balance_sol -= entry_sol
             logger.info(f"[DryRun] Virtual balance: {self._virtual_balance_sol:.4f} SOL (${self._virtual_balance_sol*sol_price:.2f}) setelah buy {token.name}")
         else:
-            # Pre-entry checks PARALEL (Helius + GeckoTerminal + Jupiter)
-            # Pre-entry checks PARALEL (GeckoTerminal + Jupiter)
-            # Pre-entry Jupiter price check
-            jupiter_price = await self.trader.get_token_price_usd_jupiter(token.address)
-            
-            # Jupiter price check
-            if isinstance(jupiter_price, Exception) or jupiter_price == 0.0:
-                logger.warning(f"[Bot] {token.name} SKIP - Jupiter unavailable")
-                return
-            if isinstance(jupiter_price, float) and jupiter_price > 0 and token.price_usd > 0:
-                price_diff_pct = abs(jupiter_price - token.price_usd) / token.price_usd * 100
-                if price_diff_pct > 3:
-                    logger.warning(f"[Bot] {token.name} SKIP - harga Jupiter vs DexScreener selisih {price_diff_pct:.1f}% > 3% (token sedang bergerak cepat)")
+            # Jupiter only: ambil harga dari Jupiter (primary source)
+            # Kalau token bonding curve sudah punya price, skip re-fetch
+            if token.price_usd and token.price_usd > 0:
+                jupiter_price = token.price_usd
+                logger.info(f"[Bot] {token.name} pakai cached price: ${jupiter_price:.12f}")
+            else:
+                jupiter_price = await self.trader.get_token_price_usd_jupiter(token.address)
+                if not jupiter_price or jupiter_price <= 0:
+                    logger.warning(f"[Bot] {token.name} SKIP - Jupiter tidak memberikan harga")
                     return
-                logger.info(f"[Bot] {token.name} price check OK | Jupiter={jupiter_price:.8f} DexScreener={token.price_usd:.8f} diff={price_diff_pct:.1f}%")
+                token.price_usd = jupiter_price
+                logger.info(f"[Bot] {token.name} harga dari Jupiter: ${jupiter_price:.12f}")
+
             # Validasi pair_address masih aktif (ada tx recent dalam 60 detik)
             if token.pair_address and not config.DRY_RUN:
                 try:
@@ -596,17 +605,43 @@ class SniperBot:
                             logger.info(f"[Bot] {token.name} pair OK: tx terakhir {age_sec:.0f}s lalu ✅")
                 except Exception as _e:
                     logger.warning(f"[Bot] {token.name} pair validation error: {_e} - lanjut")
+            
+            # ================= PERBAIKAN: Simulate sell dengan entry size + fallback =================
+            await asyncio.sleep(0.3)  # delay untuk mengurangi rate limit
+            
             # Simulate sell sebelum buy - empirical proof token bisa dijual
             try:
-                # Estimasi token amount yang akan kita dapat (pakai 1000 token sebagai proxy)
-                sim_amount = 1_000_000_000  # 1 milyar token units (standard PumpSwap decimals)
-                sim_ok, sim_reason = await self.trader.simulate_sell(token.address, sim_amount)
+                sol_price = await self.trader.get_sol_price_usd()
+                token_price = token.price_usd
+                
+                # Hitung token amount berdasarkan entry size (entry_sol sudah dihitung)
+                if token_price > 0 and entry_sol > 0:
+                    sim_usd = entry_sol * sol_price
+                    sim_token_units = int((sim_usd / token_price) * 1_000_000)
+                    # Batasi agar tidak terlalu besar (max 1e12 units) untuk menghindari HTTP 422
+                    if sim_token_units > 1_000_000_000_000:
+                        sim_token_units = 1_000_000_000_000
+                        logger.info(f"[Bot] {token.name} sim_token_units capped to {sim_token_units} (dari entry size)")
+                else:
+                    sim_token_units = 1_000_000  # fallback
+                    logger.info(f"[Bot] {token.name} sim_token_units fallback to {sim_token_units}")
+                
+                # Percobaan pertama dengan amount dari entry size
+                sim_ok, sim_reason = await self.trader.simulate_sell(token.address, sim_token_units)
+                
+                # Jika gagal karena HTTP 422 atau 429, coba sekali lagi dengan fixed kecil
+                if not sim_ok and ("422" in sim_reason or "429" in sim_reason):
+                    fallback_units = 1_000_000
+                    logger.warning(f"[Bot] {token.name} simulasi dengan {sim_token_units} gagal ({sim_reason}), coba fallback {fallback_units}")
+                    sim_ok, sim_reason = await self.trader.simulate_sell(token.address, fallback_units)
+                
                 if not sim_ok:
                     logger.warning(f"[Bot] {token.name} SKIP - simulasi sell gagal: {sim_reason}")
                     return
                 logger.info(f"[Bot] {token.name} simulasi sell OK ✅ ({sim_reason})")
             except Exception as _e:
                 logger.warning(f"[Bot] {token.name} simulasi sell error: {_e} - lanjut")
+            
             self._sol_before_trade = await self.trader.get_sol_balance()
             tx_hash, buy_ok = await self.trader.buy_token_jupiter(token.address, entry_sol)
             if not buy_ok:
@@ -685,7 +720,6 @@ class SniperBot:
     async def _monitor_position(self, record: TradeRecord):
         """Monitor posisi sampai timer habis atau exit condition terpenuhi"""
         duration_sec  = record.duration_min * 60
-        token_balance = None
         check_interval = 0.5  # Cek setiap 0.5 detik (WS primary)
         await asyncio.sleep(30)  # Tunggu token account ter-index di RPC
         entry_time    = record.entry_time
@@ -694,7 +728,12 @@ class SniperBot:
         current_tp    = config.TAKE_PROFIT_PCT  # Dynamic TP (bisa berubah)
         grace_end     = time.time() + config.GRACE_PERIOD_SECONDS
 
-        # WebSocket real-time price stream (~300ms latency)
+        # Tentukan mode: bonding (pakai polling Jupiter) atau graduated (pakai WS)
+        use_ws = bool(record.pair_address)
+        if not use_ws:
+            logger.info(f"[Bot] {record.token_name} bonding token, akan polling Jupiter setiap 3 detik (skip WS)")
+
+        # WebSocket real-time price stream (~300ms latency) - hanya jika graduated
         ws_stop = asyncio.Event()
         ws_price = {"value": current_price, "last_update": 0.0}
 
@@ -720,7 +759,8 @@ class SniperBot:
                         on_price_update, ws_stop
                     )
                 else:
-                    # Bonding curve: pakai PumpFun WS
+                    # Bonding curve: seharusnya tidak dipakai karena use_ws=False,
+                    # tapi tetap sebagai fallback jika ada yang memanggil
                     sol_price = await self.trader.get_sol_price_usd()
                     await self.trader.stream_price_pumpfun(
                         record.token_address,
@@ -728,29 +768,49 @@ class SniperBot:
                     )
             except Exception as e:
                 logger.error(f"[WS] Stream error untuk {record.token_name}: {e}")
-        ws_task = asyncio.create_task(_ws_stream_with_log())
-        pair_info = record.pair_address[:8] if record.pair_address else "PumpFun-WS"
-        logger.info(f"[WS] Price stream aktif untuk {record.token_name} | pair={pair_info}...")
-        logger.info(f"[WS] Price stream aktif untuk {record.token_name} | pair={record.pair_address[:8]}...")
+
+        if use_ws:
+            ws_task = asyncio.create_task(_ws_stream_with_log())
+            pair_info = record.pair_address[:8] if record.pair_address else "PumpFun-WS"
+            logger.info(f"[WS] Price stream aktif untuk {record.token_name} | pair={pair_info}...")
+        else:
+            ws_task = None
+            logger.info(f"[Bot] {record.token_name} skip WebSocket (bonding), gunakan polling Jupiter")
 
         try:
             while record.token_address in self.active_trades:
                 await asyncio.sleep(check_interval)
-                # Update current_price dari WebSocket
-                if ws_price["value"] != record.entry_price:
-                    current_price = ws_price["value"]
-
-                try:
-                    elapsed = time.time() - entry_time
-
-                    # WS PRIMARY: pakai harga dari WebSocket
-                    sell_ratio = 0
-                    ws_age = time.time() - ws_price.get("last_update", 0)
+                elapsed = time.time() - entry_time
+                
+                # Update current_price: WS jika graduated, polling Jupiter jika bonding
+                if use_ws:
                     if ws_price["last_update"] > 0:
                         current_price = ws_price["value"]
+                else:
+                    # Polling Jupiter setiap 3 detik
+                    if int(elapsed) % 3 == 0:
+                        try:
+                            jup_price = await self.trader.get_token_price_usd_jupiter(record.token_address)
+                            if jup_price and jup_price > 0:
+                                logger.info(f"[Bot] Jupiter polling {record.token_name}: ${jup_price:.12f}")
+                                current_price = jup_price
+                                ws_price["value"] = jup_price
+                                ws_price["last_update"] = time.time()
+                                self._ws_prices[record.token_address] = {"value": jup_price, "last_update": time.time()}
+                            else:
+                                logger.warning(f"[Bot] Jupiter polling {record.token_name} returned 0")
+                        except Exception as e:
+                            logger.debug(f"[Bot] Jupiter polling error: {e}")
+
+                try:
+                    # WS PRIMARY: pakai harga dari WebSocket (jika graduated)
+                    sell_ratio = 0
+                    ws_age = time.time() - ws_price.get("last_update", 0)
+                    if use_ws and ws_price["last_update"] > 0:
+                        current_price = ws_price["value"]
                     
-                    # DexScreener FALLBACK: kalau WS tidak update > 2 detik
-                    if ws_age > 2:
+                    # DexScreener FALLBACK: kalau WS tidak update > 2 detik (atau bonding polling gagal)
+                    if not use_ws or ws_age > 2:
                         try:
                             async with __import__("aiohttp").ClientSession() as s:
                                 url = f"https://api.dexscreener.com/latest/dex/tokens/{record.token_address}"
@@ -824,11 +884,6 @@ class SniperBot:
                                    f"pnl={pnl_pct:+.1f}% tp={current_tp:.1f}% peak={peak_pnl:+.1f}%")
                         await self._exit_position(record, current_price, pnl_pct, ExitReason.TAKE_PROFIT)
                         return
-                        await self._exit_position(record, current_price, pnl_pct, ExitReason.TAKE_PROFIT)
-                        return
-                    # Sell pressure check DISABLED
-                    # (microcap volatile = sering false trigger)
-                    # Digantikan oleh creator sell detection (real-time)
 
                     # Creator/insider sell detection
                     if record.creator_address and elapsed > 30:
@@ -912,8 +967,6 @@ class SniperBot:
                         except Exception:
                             pass  # Fail-safe: gagal deteksi → lanjut monitor normal
 
-                    # Timer DISABLED
-                    # (andalkan TP + creator sell detection)
                 except Exception as e:
                     logger.error(f"[Bot] Monitor error for {record.token_name}: {e}")
                     # Force exit on error
@@ -921,7 +974,7 @@ class SniperBot:
                     return
         finally:
             ws_stop.set()
-            if not ws_task.done():
+            if ws_task and not ws_task.done():
                 ws_task.cancel()
             logger.info(f"[WS] Price stream stopped: {record.token_name}")
 
@@ -940,10 +993,62 @@ class SniperBot:
             logger.info(f"[Bot] Exit: {record.token_name} | {reason.value} | PnL:{pnl_pct:.2f}%")
 
             if config.DRY_RUN:
+                # --- Dry Run dengan simulasi slippage via Jupiter quote ---
+                sol_price_now = await self.trader.get_sol_price_usd()
+                # Estimasi jumlah token (units) dari entry
+                if record.entry_price > 0:
+                    estimated_units = int((record.entry_sol * sol_price_now) / record.entry_price * 1_000_000)
+                    # Batasi agar tidak terlalu besar (max 1e15 units)
+                    if estimated_units > 1_000_000_000_000_000:
+                        estimated_units = 1_000_000_000_000_000
+                        logger.warning(f"[DryRun] {record.token_name} estimated units capped to {estimated_units}")
+                else:
+                    estimated_units = 0
+                    logger.warning(f"[DryRun] {record.token_name} entry_price=0, estimated_units=0")
+                
+                # Coba dapatkan quote jual dari Jupiter dengan slippage 100%
+                sol_return = 0.0
+                if estimated_units > 0:
+                    # Gunakan fungsi khusus untuk dry run dengan slippage 100%
+                    sol_return = await self._get_dry_run_sell_quote(record.token_address, estimated_units)
+                    if sol_return <= 0:
+                        logger.warning(f"[DryRun] Jupiter quote gagal untuk {record.token_name}, pakai estimasi dengan slippage 99.5%")
+                        # Estimasi realistis: harga turun 80% dari puncak karena slippage
+                        estimated_slippage = 0.995  # 80% slippage
+                        effective_price = exit_price * (1 - estimated_slippage)
+                        pnl_pct = ((effective_price - record.entry_price) / record.entry_price * 100) if record.entry_price > 0 else 0
+                        sol_return = record.entry_sol * (1 + pnl_pct / 100)
+                        logger.info(f"[DryRun] Estimasi slippage: exit={exit_price:.12f} -> efektif={effective_price:.12f} (slippage {estimated_slippage*100:.0f}%)")
+                    else:
+                        # Hitung ulang pnl_pct berdasarkan sol_return
+                        pnl_sol = sol_return - record.entry_sol
+                        pnl_pct = (pnl_sol / record.entry_sol) * 100 if record.entry_sol > 0 else 0
+                        logger.info(f"[DryRun] Jupiter quote sukses: {record.token_name} | sol_return={sol_return:.6f} | pnl={pnl_pct:+.2f}%")
+                else:
+                    # Jika estimated_units 0, pakai estimasi dengan slippage 99.5%
+                    logger.warning(f"[DryRun] {record.token_name} estimated_units=0, pakai estimasi slippage 99.5%")
+                    estimated_slippage = 0.995
+                    effective_price = exit_price * (1 - estimated_slippage)
+                    pnl_pct = ((effective_price - record.entry_price) / record.entry_price * 100) if record.entry_price > 0 else 0
+                    sol_return = record.entry_sol * (1 + pnl_pct / 100)
+                
+                # Update virtual balance
+                self._virtual_balance_sol += sol_return
+                
+                # Track win/loss
+                if pnl_pct >= 0:
+                    self._trade_stats["win"] += 1
+                else:
+                    self._trade_stats["loss"] += 1
+                self._trade_stats["pnl_sol"] += sol_return - record.entry_sol
+                self._trade_stats["pnl_usd"] += (sol_return - record.entry_sol) * sol_price_now
+                
+                logger.info(f"[DryRun] Virtual balance: {self._virtual_balance_sol:.4f} SOL (${self._virtual_balance_sol*sol_price_now:.2f}) setelah sell {record.token_name} ({pnl_pct:+.1f}%)")
+                
                 tx_hash = f"DRY_SELL_{record.token_name}_{int(time.time())}"
                 sell_ok = True
             else:
-                # Retry sell sampai berhasil
+                # --- Live Mode ---
                 self._sell_locks[record.token_address] = True
                 tx_hash, sell_ok = None, False
                 attempt = 0
@@ -953,7 +1058,6 @@ class SniperBot:
                     if not remaining or remaining <= 0:
                         if attempt > 1:
                             logger.info(f"[Bot] Balance {record.token_name} sudah 0 setelah sell, selesai")
-                            # tx_hash tetap dari sell terakhir
                             sell_ok = True
                             break
                         else:
@@ -983,35 +1087,30 @@ class SniperBot:
                     await self.notifier.send(f"Sell gagal attempt {attempt}: {record.token_name}\nRetry dalam {wait} detik...")
                     await asyncio.sleep(wait)
 
-            # Hitung PnL dari on-chain TX (akurat)
-            # Update virtual balance saat dry run sell
-            if config.DRY_RUN:
-                sol_return = record.entry_sol * (1 + pnl_pct / 100)
-                self._virtual_balance_sol += sol_return
-                sol_price_now = await self.trader.get_sol_price_usd()
-                pnl_sol = sol_return - record.entry_sol
-                # Track win/loss
-                if pnl_pct >= 0:
-                    self._trade_stats["win"] += 1
-                else:
-                    self._trade_stats["loss"] += 1
-                self._trade_stats["pnl_sol"] += pnl_sol
-                self._trade_stats["pnl_usd"] += pnl_sol * sol_price_now
-                logger.info(f"[DryRun] Virtual balance: {self._virtual_balance_sol:.4f} SOL (${self._virtual_balance_sol*sol_price_now:.2f}) setelah sell {record.token_name} ({pnl_pct:+.1f}%)")
-            if tx_hash and tx_hash not in ("SELL_FAILED_RETRY",) and not config.DRY_RUN:
-                await asyncio.sleep(15)  # Tunggu Helius index TX
+            # Update stats (dilakukan di dalam dry run sudah, di live di bawah)
+            if not config.DRY_RUN and tx_hash:
+                await asyncio.sleep(15)
                 sol_change = await self.trader.get_tx_sol_change(tx_hash)
                 if sol_change > 0.0:
-                    pnl_pct = ((sol_change - record.entry_sol) / record.entry_sol) * 100
+                    pnl_sol = sol_change - record.entry_sol
+                    pnl_pct = (pnl_sol / record.entry_sol) * 100 if record.entry_sol > 0 else 0
                     logger.info(f"[Bot] Real PnL {record.token_name}: {pnl_pct:.2f}% (sol_change={sol_change:+.6f})")
+                    # Track win/loss
+                    if pnl_pct >= 0:
+                        self._trade_stats["win"] += 1
+                    else:
+                        self._trade_stats["loss"] += 1
+                    self._trade_stats["pnl_sol"] += pnl_sol
+                    self._trade_stats["pnl_usd"] += pnl_sol * await self.trader.get_sol_price_usd()
                     if pnl_pct > 0:
-                        # import time - sudah di top level
                         self.profited_tokens[record.token_address] = time.time()
                         logger.info(f"[Bot] {record.token_name} masuk cooldown 24 jam (boost={record.is_boost})")
-            # Cooldown 24 jam untuk semua trade (profit maupun loss)
+
+            # Cooldown untuk semua trade (profit/loss)
             self.profited_tokens[record.token_address] = time.time()
             self._save_cooldown()
-            # Update trade log dengan exit info
+
+            # Update trade log exit info
             try:
                 import json as _json, os as _os
                 _log_file = '/home/ubuntu/sniper_v2/trade_log.json'
@@ -1023,19 +1122,18 @@ class SniperBot:
                             _t["exit_time"] = time.time()
                             _t["exit_pnl"] = pnl_pct
                             _t["exit_reason"] = reason.value
-                            _t["exit_price"] = current_price
+                            _t["exit_price"] = exit_price
                             break
                     with open(_log_file, 'w') as _f:
                         _json.dump(_logs, _f, indent=2)
             except Exception as _e:
                 logger.warning(f"[Bot] Trade log exit error: {_e}")
-            pnl_usd = record.entry_usd * (pnl_pct / 100)
 
-            # Update stats
+            pnl_usd = record.entry_usd * (pnl_pct / 100)
             self._stats["sold"]    += 1
             self._stats["pnl_usd"] += pnl_usd
 
-            # Blacklist semua token yang loss (pnl < 0)
+            # Blacklist loss tokens
             if pnl_pct < 0 and record.token_address not in config.BLACKLIST_ADDRS:
                 config.BLACKLIST_ADDRS.append(record.token_address)
                 logger.info(f"[Bot] Blacklist address: {record.token_name} (loss {pnl_pct:.1f}%)")
@@ -1053,9 +1151,39 @@ class SniperBot:
         except Exception as e:
             logger.error(f"[Bot] Exit error for {record.token_name}: {e}")
         finally:
-            # Pastikan posisi dihapus
             self._remove_position(record.token_address)
-        self._sell_locks.pop(record.token_address, None)
+            self._sell_locks.pop(record.token_address, None)
+
+    async def _get_dry_run_sell_quote(self, token_address: str, token_balance: int) -> float:
+        """Khusus dry run: ambil quote Jupiter dengan slippage 100% untuk simulasi realistis"""
+        try:
+            worker_url = config.JUPITER_WORKER_URL
+            # Ambil SOL_MINT dari trader
+            sol_mint = self.trader.SOL_MINT
+            url = (f"{worker_url}/swap/v1/quote"
+                   f"?inputMint={token_address}"
+                   f"&outputMint={sol_mint}"
+                   f"&amount={token_balance}"
+                   f"&slippageBps=10000")  # 100% slippage untuk simulasi realistis
+            async with aiohttp.ClientSession() as s:
+                async with s.get(url, timeout=aiohttp.ClientTimeout(total=5)) as r:
+                    if r.status != 200:
+                        logger.warning(f"[DryRun] Quote HTTP {r.status} untuk {token_address[:8]}")
+                        return 0.0
+                    quote = await r.json()
+                    if "error" in quote:
+                        logger.warning(f"[DryRun] Quote error {token_address[:8]}: {quote.get('error')}")
+                        return 0.0
+                    out_amount = int(quote.get("outAmount", 0))
+                    if out_amount <= 0:
+                        logger.warning(f"[DryRun] Quote outAmount 0 untuk {token_address[:8]}")
+                        return 0.0
+                    sol_out = out_amount / 1e9
+                    logger.info(f"[DryRun] Quote {token_address[:8]}: {token_balance} units → {sol_out:.6f} SOL (slippage 100%)")
+                    return sol_out
+        except Exception as e:
+            logger.warning(f"[DryRun] Quote exception {token_address[:8]}: {e}")
+            return 0.0
 
     def _save_blacklist(self, record: TradeRecord):
         """Simpan blacklist ke file"""
@@ -1107,6 +1235,7 @@ class SniperBot:
             except Exception as e:
                 logger.error(f"[Stats] Error: {e}")
             await asyncio.sleep(15)
+
     # ─── Main ─────────────────────────────────────────────────────────────
 
     async def run(self):
@@ -1118,9 +1247,9 @@ class SniperBot:
             f"🚀 <b>Sniper Bot v2 Started!</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"⚙️ Mode: {mode}\n"
-            f"💰 Entry size: 50% saldo per trade\n"
+            f"💰 Entry size: 10% saldo per trade\n"
             f"🎯 Max concurrent: {config.MAX_CONCURRENT} posisi\n"
-            f"📡 Price monitor: Helius WS ~300ms\n"
+            f"📡 Price monitor: {'Jupiter polling (bonding) / Helius WS (graduated)'}\n"
             f"🛡️ Exit: TP {config.TAKE_PROFIT_PCT:.0f}% | Creator detect | SL -99%\n"
             f"💧 Min likuiditas: ${config.SCAN_MIN_LIQUIDITY:,.0f}"
         )
